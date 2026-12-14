@@ -23,7 +23,6 @@ inline constexpr int kTestNodeRxEntries = 8;
 using TestMaster = Master<kTestMasterRxEntries>;
 using TestNode = Node<kTestNodeRxEntries>;
 
-void* testMalloc(std::size_t numBytes) noexcept;
 TestMaster* createMaster(bool singleChannel) noexcept;
 TestNode* createNode(uint64_t uniqueId) noexcept;
 void freeNode(TestNode* node) noexcept;

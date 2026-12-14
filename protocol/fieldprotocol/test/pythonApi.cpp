@@ -55,8 +55,8 @@ EXPORT int write_packet(char* data, int length) {
                                  static_cast<uint16_t>(length));  // Number of bytes written.
 }
 
-EXPORT int read_packet(char* buffer, int /*max_length*/) {
-    return daemonUsbGetRxPacket(reinterpret_cast<uint8_t*>(buffer));
+EXPORT int read_packet(char* buffer, int max_length) {
+    return daemonUsbGetRxPacket(reinterpret_cast<uint8_t*>(buffer), max_length);
 }
 
 EXPORT void run(int num_frames) {

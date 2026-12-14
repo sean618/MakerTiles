@@ -72,7 +72,7 @@ class ClibConnection:
     
     def read(self):
         bytes_read = 0
-        buffer = ctypes.create_string_buffer(field_protocol.MAX_PACKET_SIZE)
+        buffer = ctypes.create_string_buffer(field_protocol.MAX_FRAMED_PACKET_SIZE)
         # TODO: continually polling - slow
         while bytes_read == 0:
             self.run_interations += 1
@@ -80,7 +80,9 @@ class ClibConnection:
             #     self.logger.info("Run iterations %d", self.run_interations)
             with self._lock:
                 self.lib.run(1)
-                bytes_read = self.lib.read_packet(buffer, field_protocol.MAX_PACKET_SIZE)
+                bytes_read = self.lib.read_packet(buffer, len(buffer))
+            if bytes_read < 0:
+                raise BufferError("Native reply exceeds the receive buffer")
             if bytes_read == 0:
                 time.sleep(0.000001)
         packet_size = int.from_bytes(buffer[:2], byteorder='little')

@@ -1,7 +1,7 @@
 // Copyright (c) 2025 Sean Bremner
 // Licensed under the MIT License. See LICENSE file for details.
 //
-// util.hpp - tiny, dependency-free helpers.
+// util.hpp - small shared helpers.
 //
 // These replace the old MIN/MAX/INCR_AND_WRAP/DECR_AND_WRAP macros and the
 // file-scope `seed` global. As plain `constexpr` functions and a small struct
@@ -13,6 +13,34 @@
 #include <cstdint>
 
 #include "microbus/src/config.hpp"
+
+#if defined(__ARM_ARCH_PROFILE) && __ARM_ARCH_PROFILE == 'M'
+extern "C" {
+#include <cmsis_compiler.h>
+}
+
+namespace microbus::detail {
+
+// Preserve the caller's interrupt mask, including in nested critical sections.
+class InterruptGuard {
+public:
+    InterruptGuard() noexcept : savedMask_(__get_PRIMASK()) { __disable_irq(); }
+    ~InterruptGuard() noexcept { __set_PRIMASK(savedMask_); }
+
+private:
+    uint32_t savedMask_;
+};
+
+}  // namespace microbus::detail
+
+#else
+
+namespace microbus::detail {
+// Host simulations run submissions and slots sequentially.
+struct InterruptGuard {};
+}  // namespace microbus::detail
+
+#endif
 
 namespace microbus {
 

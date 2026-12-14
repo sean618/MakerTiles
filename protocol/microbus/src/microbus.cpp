@@ -46,7 +46,7 @@ void printPacket(const Packet* packet, bool isMaster, NodeId nodeId, bool isTx,
     if (!(MICROBUS_LOG_EMPTY_PACKETS || size > 0)) {
         return;
     }
-    MB_ASSERT(size < kMaxDataSize, "printPacket: data size out of range");
+    MB_ASSERT(size <= kMaxDataSize, "printPacket: data size out of range");
 
     if (isMaster) {
         MB_LOG("Master, %s packet:%u, size:%u, txSeqNum:%u",

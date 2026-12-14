@@ -20,5 +20,5 @@ void usbMockTransferAllTxToRx();
 
 // For the Python daemon to interact with the system.
 uint32_t daemonUsbSendTxPacket(uint8_t* data, uint16_t packetSize);
-uint16_t daemonUsbGetRxPacket(uint8_t* data);
+int daemonUsbGetRxPacket(uint8_t* data, int capacity);
 uint32_t daemonNumInUsbTxBuffer();

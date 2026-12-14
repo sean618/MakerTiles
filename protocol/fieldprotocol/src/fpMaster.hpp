@@ -74,11 +74,11 @@ public:
             if (packet.p == nullptr) {
                 return;
             }
-            packet.dataSize = numBytes - kFpBusHeaderBytes;
-            if (packet.dataSize > kMaxFpPacketDataSize) {
-                fpAssert(false, "Peek data size over max!");
+            if (numBytes < kFpBusHeaderBytes || numBytes > kMaxBusPacketSize) {
                 microbusItf_->popRxPacket();
+                continue;
             }
+            packet.dataSize = numBytes - kFpBusHeaderBytes;
 
             // Copy the incoming mb packet (over microbus) to the outgoing daemon packet (over USB).
             DaemonFieldPacket daemonTxPacket;
@@ -194,7 +194,7 @@ private:
     bool sendDaemonRxPacketOverMicrobus(uint8_t dstNodeId, DaemonFieldPacket& daemonRxPacket) {
         uint8_t connectedNodesBitfield[kMaxNumNodes / 8] = {0};
         getConnectedNodesBitField_(connectedNodesBitfield);
-        const uint8_t connected =
+        const uint8_t connected = dstNodeId < kMaxNumNodes &&
             (connectedNodesBitfield[dstNodeId / 8] >> (7 - (dstNodeId % 8))) & 0x1;
         if (connected) {
             // Copy the incoming daemon packet (over USB) to the outgoing node packet (over microbus).
@@ -207,6 +207,9 @@ private:
             const uint16_t packetSize = daemonRxPacket.dataSize + kFpBusHeaderBytes;
             std::memcpy(nodeTxPacket.p, &daemonRxPacket.p->bp, packetSize);
             microbusItf_->submitTxPacket(dstNodeId, packetSize);
+        } else {
+            // No bus packet will be allocated or acknowledged for this request.
+            ++returnTxCredits_;
         }
         return true;
     }
@@ -240,7 +243,7 @@ private:
         if (rxPacket.p != nullptr) {
             fpAssert(numBytes == rxPacket.p->packetSize, "");
             rxPacket.dataSize = numBytes - kFpDaemonHeaderBytes;
-            fpAssert(rxPacket.dataSize < kMaxFpPacketDataSize, "");
+            fpAssert(rxPacket.dataSize <= kMaxFpPacketDataSize, "");
             return true;
         }
         return false;

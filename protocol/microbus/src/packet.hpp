@@ -72,7 +72,7 @@ enum class PacketType : uint8_t {
 inline constexpr uint16_t kHeaderSize =
     static_cast<uint16_t>(6 + 2 * kMaxScheduledSlots);
 inline constexpr uint16_t kMaxDataSize =
-    static_cast<uint16_t>(kPacketSize - kHeaderSize);
+    static_cast<uint16_t>(kDmaBytes - kHeaderSize);
 
 // Master -> node. The schedule (nextTxNode*) is read by every node regardless
 // of whether the rest of the packet is addressed to it.
@@ -84,6 +84,7 @@ struct __attribute__((packed, aligned(2))) MasterPayload {
     uint8_t dstNodeId;
     uint8_t wirelessDstNodeId;  // reserved for a future wireless bridge
     uint8_t data[kMaxDataSize];
+    uint8_t crcSpace[kCrcBytes];
 };
 
 // Node -> master.
@@ -94,6 +95,7 @@ struct __attribute__((packed, aligned(2))) NodePayload {
     uint8_t bufferLevel;        // how many packets this node still wants to send
     uint8_t spare[2 * kMaxScheduledSlots - 2];
     uint8_t data[kMaxDataSize];
+    uint8_t crcSpace[kCrcBytes];
 };
 
 // A full packet: 4-byte common header + one payload.

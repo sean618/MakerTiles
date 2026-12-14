@@ -204,7 +204,7 @@ extern "C" void protocol_GPIO_EXTI_Rising_Callback() {
             volatile int res = HAL_SPI_TransmitReceive_DMA(
                 spiNode.hspi, reinterpret_cast<uint8_t*>(nodeTxPacket),
                 reinterpret_cast<uint8_t*>(nextNodeRxPacketMemory),
-                (microbus::kPacketSize - 1) / 2);
+                microbus::kDmaBytes / 2);
             myAssert(res == HAL_OK, "SPI next TxRx failed");
         } else {
             // Not our turn to transmit so only receive.
@@ -212,7 +212,7 @@ extern "C" void protocol_GPIO_EXTI_Rising_Callback() {
             setMisoPinMode(true);
             volatile int res = HAL_SPI_Receive_DMA(
                 spiNode.hspi, reinterpret_cast<uint8_t*>(nextNodeRxPacketMemory),
-                (microbus::kPacketSize - 1) / 2);
+                microbus::kDmaBytes / 2);
             myAssert(res == HAL_OK, "SPI next Rx failed");
         }
 

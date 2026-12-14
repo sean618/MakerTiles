@@ -48,6 +48,10 @@ inline constexpr uint8_t kMaxNodes = 64;
 // fixed size keeps the SPI/DMA setup trivial and makes slot timing predictable.
 //   At 4.5 MHz this is ~355 us per packet, at 9 MHz ~177 us.
 inline constexpr uint16_t kPacketSize = 192;
+// SPI appends a 16-bit CRC after the DMA transfer.
+inline constexpr uint16_t kCrcBytes = 2;
+inline constexpr uint16_t kDmaBytes = kPacketSize - kCrcBytes;
+static_assert(kDmaBytes % 2 == 0);
 
 // Wall-clock duration of one slot, derived from the packet size assuming the
 // reference 4.5 MHz line rate: 8 bits/byte * size * 10/45 (i.e. /4.5 MHz, in us).

@@ -26,6 +26,7 @@
 #include "microbus/src/diagnostics.hpp"
 #include "microbus/src/node_queue.hpp"
 #include "microbus/src/packet.hpp"
+#include "microbus/src/util.hpp"
 
 namespace microbus {
 
@@ -138,6 +139,9 @@ public:
         }
         ttlAccumUs_ -= kTtlTickUs;
         for (NodeId id = kFirstNode; id < kMaxNodes; ++id) {
+            // Protect one decrement against a slot refresh, never the whole sweep.
+            if (nodeTtl[id] == 0) continue;
+            [[maybe_unused]] const detail::InterruptGuard guard{};
             if (nodeTtl[id] > 0 && nodeTtl[id] != kRemoveNodeTtl) {
                 if (--nodeTtl[id] == 0) {
                     nodeTtl[id] = kRemoveNodeTtl;  // flag for removeAnyTimedOutNodes
@@ -208,6 +212,7 @@ inline void nodeRecordTxPacketSent(int32_t* ttl) noexcept {
 }
 
 inline void nodeUpdateTtlUs(int32_t* ttl, uint32_t usIncr) noexcept {
+    [[maybe_unused]] const detail::InterruptGuard guard{};
     if (*ttl > 0) {
         *ttl -= static_cast<int32_t>(usIncr);
     }

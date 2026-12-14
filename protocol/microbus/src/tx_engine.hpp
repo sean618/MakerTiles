@@ -63,11 +63,11 @@ struct TxWindow {
 
     // The largest position the window may stream to before pausing.
     uint8_t windowEnd() const noexcept {
-        return static_cast<uint8_t>(start + kSlidingWindowSize);
+        return wrapAdd(start, kSlidingWindowSize, kSeqModulus);
     }
 
     uint8_t prevStart() const noexcept {
-        return (start == 0) ? end : static_cast<uint8_t>(start - 1);
+        return wrapSub(start, 1, kSeqModulus);
     }
 };
 static_assert(sizeof(TxWindow) == 4, "TxWindow should pack into one 32-bit word");
@@ -98,15 +98,14 @@ public:
 
     uint8_t bufferedCount(NodeId dst) const noexcept {
         const auto& w = txWindows_[dst];
-        return static_cast<uint8_t>(w.end - w.start);
+        return wrapSub(w.end, w.start, kSeqModulus);
     }
 
     // Claim the next sequence number for a freshly-queued packet.
-    uint8_t assignTxSeq(NodeId dst) noexcept {
+    void assignTxSeq(NodeId dst, Packet& packet) noexcept {
         auto& w = txWindows_[dst];
-        const uint8_t s = w.end;
-        w.end = nextSeq(w.end);  // must be atomic w.r.t. ISR if window is shared
-        return s;
+        packet.txSeqNum = w.end;
+        w.end = nextSeq(w.end);
     }
 
     // Sequence number to send next, or kNoSeq when there is nothing to send
@@ -134,12 +133,11 @@ public:
     template <typename ReleaseFn>
     void processAck(uint8_t ackSeq, NodeId src, ReleaseFn&& release,
                     uint64_t* statsWindowRestarts) noexcept {
-        if (ackSeq == kNoSeq) {
-            return;  // peer hasn't acked any data yet
-        }
         auto& w = txWindows_[src];
 
-        if (!w.contains(ackSeq)) {
+        // Before the first successful delivery, "no ACK yet" must also
+        // count down a paused window. Never release a packet for this sentinel.
+        if (ackSeq == kNoSeq || !w.contains(ackSeq)) {
             // A stale/duplicate ack. If we were paused waiting for acks, count
             // it down; reaching zero means "give up waiting, retransmit".
             if (ackSeq != w.prevStart()) {
@@ -200,12 +198,15 @@ private:
 template <int MaxPackets, bool IsMaster>
 class PacketStore {
 public:
-    Packet* allocate() noexcept {
+    PacketEntry* allocate() noexcept {
         for (auto& e : entries_) {
             if (!e.inUse) {
-                e.inUse = true;  // single store: atomic w.r.t. ISR/main
+                // A reservation must not match an ACK or removal for its old owner.
+                e.packet.txSeqNum = kNoSeq;
+                if constexpr (IsMaster) e.packet.master.dstNodeId = kInvalidNode;
+                e.inUse = true;
                 ++numStored_;
-                return &e.packet;
+                return &e;
             }
         }
         return nullptr;
@@ -228,9 +229,13 @@ public:
         if (e == nullptr) {
             return false;
         }
-        ++numFreed_;
-        e->inUse = false;
+        release(*e);
         return true;
+    }
+
+    void release(PacketEntry& entry) noexcept {
+        ++numFreed_;
+        entry.inUse = false;
     }
 
     int inUseCount() const noexcept {
@@ -282,7 +287,7 @@ class TxEngine {
 public:
     void init() noexcept {
         maxBufferLevel_ = 0;
-        allocatedPacket_ = nullptr;
+        reservation_ = nullptr;
         store_.dropAll();
         windows_.reset();
     }
@@ -292,20 +297,25 @@ public:
     // Reserve a buffer slot for the application to fill. Returns nullptr if full.
     // The reserved packet must be submitted before the next allocate.
     Packet* allocateTxPacket() noexcept {
-        Packet* p = store_.allocate();
+        PacketEntry* p = store_.allocate();
         if (p == nullptr) {
             return nullptr;
         }
-        MB_ASSERT(allocatedPacket_ == nullptr,
+        MB_ASSERT(reservation_ == nullptr,
                   "previous allocated packet was not submitted");
-        allocatedPacket_ = p;
-        return p;
+        reservation_ = p;
+        return &p->packet;
+    }
+
+    void cancelReservation() noexcept {
+        store_.release(*reservation_);
+        reservation_ = nullptr;
     }
 
     // Hand the reserved packet to the engine: stamp its header and give it a
     // sequence number, putting it in flight.
     void submitAllocatedTxPacket(NodeId dst, PacketType type, uint16_t size) noexcept {
-        Packet* p = allocatedPacket_;
+        Packet* p = reservation_ ? &reservation_->packet : nullptr;
         MB_ASSERT(p != nullptr, "no allocated packet to submit");
         MB_ASSERT(dst < kMaxNodes, "dst out of range");
         MB_ASSERT(size <= kMaxDataSize, "tx packet too large");
@@ -314,8 +324,8 @@ public:
         }
         setVersionAndType(p, type);
         setDataSize(p, size);
-        p->txSeqNum = windows_.assignTxSeq(dst);
-        allocatedPacket_ = nullptr;
+        windows_.assignTxSeq(dst, *p);
+        reservation_ = nullptr;
         maxBufferLevel_ = std::max(maxBufferLevel_, windows_.bufferedCount(dst));
     }
 
@@ -370,7 +380,7 @@ public:
 
     // Read/written directly by node/master tx-prep code that fills the payload
     // between allocate and submit.
-    Packet* allocatedPacket_ = nullptr;
+    PacketEntry* reservation_ = nullptr;
 
 private:
     TxWindowManager<MaxTxNodes> windows_{};

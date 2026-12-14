@@ -36,6 +36,7 @@ public:
     void init(NodeQueue* activeTxNodes) noexcept {
         bind(activeTxNodes);
         tx_.init();
+        cancelled_ = 0;
     }
 
     void bind(NodeQueue* activeTxNodes) noexcept {
@@ -69,16 +70,20 @@ public:
     void submitAllocatedTxPacket(const uint8_t* dstNodeTtl, NodeId srcNodeId,
                                  NodeId dstNodeId, PacketType packetType,
                                  uint16_t dataSize) noexcept {
+        // An ACK for the last packet can remove this destination. Keep the
+        // window check, packet publication and queue insertion together.
+        [[maybe_unused]] const detail::InterruptGuard guard{};
         // Drop the packet if the destination has already timed out.
-        if (*dstNodeTtl == 0) {
-            tx_.allocatedPacket_ = nullptr;
+        if (!dstNodeTtl || *dstNodeTtl == 0 || dataSize > kMaxDataSize) {
+            tx_.cancelReservation();
+            ++cancelled_;
             return;
         }
         MB_ASSERT(packetType != PacketType::NodeData,
                   "master must not send NodeData packets");
 
         const bool txBufferWasEmpty = tx_.txBufferEmpty(dstNodeId);
-        tx_.allocatedPacket_->master.dstNodeId = dstNodeId;
+        tx_.reservation_->packet.master.dstNodeId = dstNodeId;
         tx_.submitAllocatedTxPacket(dstNodeId, packetType, dataSize);
 
         // First packet for this node: it becomes "active" in the round-robin.
@@ -89,13 +94,13 @@ public:
             MB_LOG_TX("Master %u->%u adding to activeTxQueue (num:%u)\n",
                       srcNodeId, dstNodeId, activeTxNodes_->numNodes);
         }
+    }
 
-        // A concurrent timer thread may have timed the node out between the TTL
-        // check above and here; re-check and clean up if so.
-        if (*dstNodeTtl == 0) {
-            uint8_t unusedFreed = 0;
-            removeNode(dstNodeId, &unusedFreed);
-        }
+    // Return the producer's dropped packets through the normal slot credits.
+    uint8_t takeCancelledCount() noexcept {
+        const uint8_t count = cancelled_;
+        cancelled_ = 0;
+        return count;
     }
 
     void removeNode(NodeId nodeId, uint8_t* numTxPacketsFreed) noexcept {
@@ -190,6 +195,7 @@ public:
 private:
     TxEngine<MaxTxNodes, MaxPackets, true> tx_{};
     NodeQueue* activeTxNodes_ = nullptr;
+    uint8_t cancelled_ = 0;
     uint8_t lastTxQueueIndex_ = 0;
     uint8_t lastTxQueueCount_ = 0;
 };

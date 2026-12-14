@@ -216,7 +216,128 @@ static void test_continuous_with_extra_delayed_acks_2() noexcept {
     assert(manager.numStored() == 50);
 }
 
+// The USB master serializes submission with DMA. Exercise both possible
+// orders when the previous packet is the destination's last outstanding one.
+static void test_last_ack_and_submission() noexcept {
+    for (bool ackFirst : {false, true}) {
+        NodeQueue active{};
+        basicInit(active);
+        constexpr NodeId dst = 1;
+        createMasterTxPacket(&manager, dst, false);
+        const auto seq = manager.nextTxDataPacket(1)->txSeqNum;
+        NodeStats stats{};
+        auto* data = manager.allocateTxPacket(kMasterNode, &stats);
+        assert(data);
+        data[0] = 42;
+        if (ackFirst) {
+            manager.applyAck(dst, seq, &txWindowRestarts);
+            assert(active.numNodes == 0);
+        }
+        manager.submitAllocatedTxPacket(&ttl, kMasterNode, dst, PacketType::MasterData, 1);
+        if (!ackFirst) {
+            manager.applyAck(dst, seq, &txWindowRestarts);
+        }
+        assert(active.numNodes == 1 && active.getNode(0) == dst);
+        auto* next = manager.nextTxDataPacket(1);
+        assert(next && next->master.data[0] == 42);
+        manager.applyAck(dst, next->txSeqNum, &txWindowRestarts);
+        assert(active.numNodes == 0);
+    }
+}
+
+static void test_first_packet_lost() noexcept {
+    TxEngine<1, 4, false> tx;
+    tx.init();
+    auto* packet = tx.allocateTxPacket();
+    assert(packet);
+    tx.submitAllocatedTxPacket(0, PacketType::NodeData, kMaxDataSize);
+    assert(tx.nextTxPacketForNode(0)->packet.txSeqNum == 0);
+    assert(tx.nextTxPacketForNode(0) == nullptr);
+    uint64_t restarts = 0;
+    for (int i = 0; i < kAcksBeforeWindowRestart; ++i) {
+        assert(tx.applyAck(0, kNoSeq, &restarts) == 0);
+    }
+    assert(restarts == 1);
+    assert(&tx.nextTxPacketForNode(0)->packet == packet);
+    assert(tx.applyAck(0, 0, &restarts) == 1);
+}
+
+static void test_window_wrap() noexcept {
+    TxWindowManager<1> windows{};
+    windows.reset();
+    Packet packet{};
+    uint64_t restarts = 0;
+    auto release = [](NodeId, uint8_t) {};
+    for (int seq = 0; seq < kSeqModulus - kSlidingWindowSize; ++seq) {
+        windows.assignTxSeq(0, packet);
+        assert(windows.nextTxSeq(0) == seq);
+        windows.processAck(seq, 0, release, &restarts);
+    }
+    for (int i = 0; i < 6; ++i) windows.assignTxSeq(0, packet);
+    assert(windows.bufferedCount(0) == 6);
+    for (int i = 251; i <= 254; ++i) assert(windows.nextTxSeq(0) == i);
+    assert(windows.nextTxSeq(0) == kNoSeq);
+    windows.processAck(kNoSeq, 0, release, &restarts);
+    assert(windows.bufferedCount(0) == 6);
+    windows.processAck(254, 0, release, &restarts);
+    assert(windows.bufferedCount(0) == 2);
+    assert(windows.nextTxSeq(0) == 0);
+}
+
+static void test_cancel_and_reset() noexcept {
+    Master<5> master{};
+    master.init(4);
+    for (int i = 0; i < 30; ++i) {
+        auto* data = master.allocateTxPacket();
+        assert(data);
+        master.submitTxPacket(1, 1);  // node has gone away
+    }
+    assert(master.fullDuplexEndSlot() == 30);
+    assert(master.fullDuplexEndSlot() == 0);
+
+    Node<4, 4> node{};
+    node.init(7);
+    auto join = [&](NodeId id) {
+        Packet* request = nullptr;
+        for (int i = 0; !request && i <= kMaxJoinBackoff; ++i) {
+            node.halfDuplexTransmit(&request);
+        }
+        assert(request && packetType(request) == PacketType::NewNodeRequest);
+        auto* response = node.rxBuffer();
+        *response = {};
+        setVersionAndType(response, PacketType::NewNodeResponse);
+        response->master.dstNodeId = kUnallocatedNode;
+        setDataSize(response, kNewNodeEntrySize);
+        writeNewNodeEntry(response->master.data, NewNodeEntry{7, id});
+        node.halfDuplexReceive(false);
+        assert(node.nodeId == id);
+    };
+    join(1);
+    auto* data = node.allocateTxPacket();
+    assert(data);
+    *node.rxBuffer() = {};
+    setVersionAndType(node.rxBuffer(), PacketType::MasterReset);
+    node.halfDuplexReceive(false);
+    node.submitTxPacket(0, 1);
+    assert(node.txBuffered() == 0);
+    data = node.allocateTxPacket();
+    assert(data == nullptr);
+
+    join(2);
+    data = node.allocateTxPacket();
+    assert(data);
+    data[0] = 42;
+    node.submitTxPacket(0, 1);
+    Packet* tx = nullptr;
+    node.halfDuplexTransmit(&tx);
+    assert(tx && tx->node.srcNodeId == 2 && tx->txSeqNum == 0 && tx->node.data[0] == 42);
+}
+
 void testTxManager() noexcept {
+    test_first_packet_lost();
+    test_window_wrap();
+    test_cancel_and_reset();
+    test_last_ack_and_submission();
     test_simple();
     test_continuous();
     test_multiple_nodes();

@@ -12,6 +12,7 @@
 #include "../src/fpMaster.hpp"
 #include "../src/fpNode.hpp"
 #include "testCommon.hpp"
+#include "usbMock.hpp"
 
 // TODO: test requestAck once that is implemented.
 
@@ -183,7 +184,95 @@ void testSendAndUpdateFieldsFromTables() {
 
 // =================================== //
 
+static void testPacketBoundary() {
+    uint8_t data[300]{};
+    FieldEntry field{};
+    field.ptr = data;
+    field.flags = FieldFlags::Gettable;
+    FieldTable table{&field, 1};
+    auto* tables = &table;
+    FpBoard board{};
+    board.tables = &tables;
+    board.numTables = 1;
+    for (uint8_t width : {1, 3}) {
+        field.size = width;
+        field.span = sizeof(data) / width;
+        OutgoingResponseState state{};
+        state.numFields = field.span;
+        RawBusFieldPacket packet{};
+        uint16_t size = 0;
+        sendFieldsTxPacket(false, board, state, packet, size, nullptr);
+        assert(size == kMaxFpPacketDataSize / width * width);
+        assert(state.startField == size / width);
+#ifndef USE_MOCK_MICROBUS
+        assert(size + kFpBusHeaderBytes + microbus::kHeaderSize <= microbus::kDmaBytes);
+        assert(size == (width == 3 ? 168 : 170));
+#endif
+    }
+}
+
+static void testMetadataCapacity() {
+    RawDaemonFieldPacket raw{};
+    DaemonFieldPacket packet{.p = &raw};
+    OutgoingResponseState state{};
+    BoardInfo board{};
+    board.uniqueId = 123456;
+    board.numFields = 17;
+    const size_t limit = kMaxFpPacketDataSize - 2 - sizeof(board.uniqueId) - sizeof(board.numFields);
+    for (size_t length : {limit, limit + 1, size_t{300}}) {
+        board.boardName.assign(length, 'a');
+        board.customName = "custom";
+        state.numFields = 4;
+        txBoardInfoResponse(board, state, raw.bp, packet.dataSize);
+        assert(packet.dataSize == kMaxFpPacketDataSize);
+        BoardInfo decoded{};
+        assert(fpRxBoardInfoResponse(packet, decoded));
+        assert(decoded.boardName == std::string(limit, 'a') && decoded.customName.empty());
+        assert(decoded.uniqueId == board.uniqueId && decoded.numFields == board.numFields);
+    }
+
+    FieldEntry field{};
+    field.name = "voltage";
+    field.span = 4;
+    field.size = 2;
+    field.type = FieldDataType::Uint;
+    field.flags = FieldFlags::Gettable;
+    const size_t unitsLimit = kMaxFpPacketDataSize - 9 - field.name.size();
+    field.units = std::string(unitsLimit - 1, 'b') + "\xc2\xb5";
+    FieldTable table{&field, 1};
+    FieldTable* tables[] = {&table};
+    FpBoard source{};
+    source.tables = tables;
+    source.numTables = 1;
+    state.numFields = 1;
+    txFieldInfoResponse(source, state, raw.bp, packet.dataSize);
+    FieldEntry decoded{};
+    assert(fpRxFieldInfoResponse(packet, decoded));
+    assert(decoded.units == std::string(unitsLimit - 1, 'b'));
+    assert(decoded.name == field.name && decoded.span == field.span && decoded.size == field.size);
+    assert(decoded.type == field.type && decoded.flags == field.flags);
+}
+
+static void testUsbReceiveCapacity() {
+    usbMockInitNetwork();
+    auto* data = usbMockMasterDaemonItf.allocateTxPacket();
+    assert(data);
+    std::memset(data, 42, kMaxDaemonPacketSize);
+    usbMockMasterDaemonItf.submitTxPacket(0, kMaxDaemonPacketSize);
+    usbMockTransferAllTxToRx();
+    uint8_t buffer[kMaxDaemonPacketSize]{};
+    assert(daemonUsbGetRxPacket(buffer, -1) == -1);
+    assert(daemonUsbGetRxPacket(buffer, 178) == -1);
+    for (auto byte : buffer) assert(byte == 0);
+    assert(daemonUsbGetRxPacket(buffer, sizeof(buffer)) == kMaxDaemonPacketSize);
+    for (auto byte : buffer) assert(byte == 42);
+    assert(daemonUsbGetRxPacket(buffer, sizeof(buffer)) == 0);
+}
+
 void testBasic() {
+    testMetadataCapacity();
+    testUsbReceiveCapacity();
+    testPacketBoundary();
     testBoardInfoSending();
     testFieldInfoSending();
     testSendAndUpdateFieldsFromRawData();

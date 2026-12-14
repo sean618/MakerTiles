@@ -11,16 +11,10 @@ namespace microbus::test {
 
 static const Packet kNullPacket{};
 
-void* testMalloc(std::size_t numBytes) noexcept {
-    void* result = std::malloc(numBytes);
-    assert(result);
-    return result;
-}
-
 static constexpr uint8_t kSingleChannelScheduledSlots = 4;
 
 TestMaster* createMaster(bool singleChannel) noexcept {
-    auto* master = static_cast<TestMaster*>(testMalloc(sizeof(TestMaster)));
+    auto* master = new TestMaster{};
     const auto scheduledSlots =
         static_cast<uint8_t>(singleChannel ? kSingleChannelScheduledSlots : 1);
     master->init(scheduledSlots);
@@ -28,7 +22,7 @@ TestMaster* createMaster(bool singleChannel) noexcept {
 }
 
 TestNode* createNode(uint64_t uniqueId) noexcept {
-    auto* node = static_cast<TestNode*>(testMalloc(sizeof(TestNode)));
+    auto* node = new TestNode{};
     if (uniqueId == 0) {
         uniqueId = (static_cast<uint64_t>(std::rand()) << 32) |
                    static_cast<uint64_t>(std::rand());
@@ -37,8 +31,8 @@ TestNode* createNode(uint64_t uniqueId) noexcept {
     return node;
 }
 
-void freeNode(TestNode* node) noexcept { std::free(node); }
-void freeMaster(TestMaster* master) noexcept { std::free(master); }
+void freeNode(TestNode* node) noexcept { delete node; }
+void freeMaster(TestMaster* master) noexcept { delete master; }
 
 void initSystem(PacketChecker* checker, TestMaster** master, TestNode* nodes[kMaxNodes],
                 uint32_t numNodes, bool singleChannel) noexcept {

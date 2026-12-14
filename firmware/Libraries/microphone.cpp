@@ -154,9 +154,9 @@ void addSampleToOutgoingBuffer(int16_t sample) {
             microphoneDrv.outgoingIndex = 0;
             for (uint32_t i=0; i<NUM_8B_SAMPLES; i++) {
                 microphoneDrv.samples8b[i] = microphoneDrv.outgoing8bBuffer[i] >> 4;
-                microphoneDrv.txCount++;
-                protocolSendFields(4, NUM_8B_SAMPLES);
             }
+            microphoneDrv.txCount++;
+            protocolSendFields(4, NUM_8B_SAMPLES);
         }
     }
 } 

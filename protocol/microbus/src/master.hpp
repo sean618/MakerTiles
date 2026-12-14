@@ -57,8 +57,8 @@ public:
     // Returns the number of tx packets freed this slot.
     uint8_t fullDuplexEndSlot() noexcept {
         uint8_t numTxFreed = rxProcess();
-        txPrepareNext();
         numTxFreed += reapTimedOutNodes();
+        txPrepareNext();
         return numTxFreed;
     }
 
@@ -75,11 +75,12 @@ public:
     }
 
     uint8_t halfDuplexTransmit(Packet** txPacket) noexcept {
+        const uint8_t freed = reapTimedOutNodes();
         txPrepareNext();
         advanceSchedule();
         txQuickUpdatePacket();
         *txPacket = nextTxPacket_;
-        return reapTimedOutNodes();
+        return freed;
     }
 
     // ---- time (timer thread) ---------------------------------------------
@@ -132,7 +133,8 @@ public:
     }
 
     void submitTxPacket(NodeId dstNodeId, uint16_t numBytes) noexcept {
-        txEngine_.submitAllocatedTxPacket(&nodeTtl_[dstNodeId], kMasterNode, dstNodeId,
+        const auto* ttl = dstNodeId < kMaxNodes ? &nodeTtl_[dstNodeId] : nullptr;
+        txEngine_.submitAllocatedTxPacket(ttl, kMasterNode, dstNodeId,
                                           PacketType::MasterData, numBytes);
     }
 
@@ -217,21 +219,22 @@ private:
             stats_.rxInvalidProtocol++;
             return;
         }
-        if (dataSize(rxPacket) >= kMaxDataSize) {
+        if (dataSize(rxPacket) > kMaxDataSize) {
             stats_.rxInvalidDataSize++;
             return;
         }
 
-        stats_.rxValid++;
-        validRxPacket_ = true;
-
-        // Note liveness from any node packet before we worry about buffering.
+        // Join requests use a sentinel ID. Only data and ACKs index peer state.
         const PacketType type = packetType(rxPacket);
         if (type == PacketType::NodeData || type == PacketType::NodeEmpty) {
+            if (rxPacket->node.srcNodeId >= kMaxNodes) return;
             if (nodeTtl_[rxPacket->node.srcNodeId] > 0) {
                 nwManager_.recordRxPacket(nodeTtl_.data(), rxPacket->node.srcNodeId);
             }
         }
+
+        stats_.rxValid++;
+        validRxPacket_ = true;
 
         // We will likely store this packet; grab a fresh buffer for next rx.
         PacketEntry* freeEntry = rxQueue_.findFreePacket();
@@ -316,7 +319,8 @@ private:
         for (uint8_t i = 0; i < scheduler_.numTxNodesScheduled; ++i) {
             const NodeId nodeId = nextTxNodeId_[i];  // one-slot lookahead
             nextTxPacket_->master.nextTxNodeId[i] = nodeId;
-            nextTxPacket_->master.nextTxNodeAckSeqNum[i] = txEngine_.expectedRxSeq(nodeId);
+            nextTxPacket_->master.nextTxNodeAckSeqNum[i] =
+                nodeId < kMaxNodes ? txEngine_.expectedRxSeq(nodeId) : kNoSeq;
         }
         // Mark the remaining schedule slots unused. Without this, a node scanning
         // all kMaxScheduledSlots entries could match its own id in a stale slot
@@ -367,7 +371,7 @@ private:
                     stub->master.dstNodeId = kInvalidNode;
                     txPacket = reinterpret_cast<Packet*>(stub);
                 } else {
-                    MB_ASSERT(dataSize(txPacket) < kMaxDataSize, "tx packet too large");
+                    MB_ASSERT(dataSize(txPacket) <= kMaxDataSize, "tx packet too large");
                     stats_.txDataPackets++;
                 }
             }
@@ -380,7 +384,7 @@ private:
 
     // Sweep nodes the timer marked for removal (ttl == kRemoveNodeTtl).
     uint8_t reapTimedOutNodes() noexcept {
-        uint8_t numTxFreed = 0;
+        uint8_t numTxFreed = txEngine_.takeCancelledCount();
         for (uint32_t nodeId = kFirstNode; nodeId < kMaxNodes; ++nodeId) {
             if (nodeTtl_[nodeId] == kRemoveNodeTtl) {
                 nodeTtl_[nodeId] = 0;

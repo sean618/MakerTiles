@@ -59,6 +59,10 @@ public:
             if (rxPacket.p == nullptr) {
                 return;
             }
+            if (numBytes < kFpBusHeaderBytes || numBytes > kMaxBusPacketSize) {
+                itf->popRxPacket();
+                continue;
+            }
             rxPacket.dataSize = numBytes - kFpBusHeaderBytes;
             if (processor.processRxPacket(*rxPacket.p, rxPacket.dataSize)) {
                 // Remove the packet if it was successfully processed - else try again next time.

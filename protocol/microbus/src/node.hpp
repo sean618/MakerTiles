@@ -179,9 +179,11 @@ public:
 
     // ---- application API --------------------------------------------------
 
-    // Reserve a tx packet; returns its data region or nullptr if the buffer is
-    // full. Must submitTxPacket() before the next allocate.
+    // Only joined nodes can reserve packets. A reset may interrupt a batch
+    // of submissions, so check membership on every allocation.
     uint8_t* allocateTxPacket() noexcept {
+        [[maybe_unused]] const detail::InterruptGuard guard{};
+        if (nodeId == kUnallocatedNode) return nullptr;
         Packet* packet = txEngine_.allocateTxPacket();
         if (packet == nullptr) {
             stats_.txBufferFull++;
@@ -193,7 +195,14 @@ public:
     // dstNodeId is ignored: a node only ever transmits to the master.
     void submitTxPacket(NodeId dstNodeId, uint16_t numBytes) noexcept {
         (void)dstNodeId;
-        txEngine_.allocatedPacket_->node.srcNodeId = nodeId;
+        // A reset during payload construction cancels the reservation.
+        [[maybe_unused]] const detail::InterruptGuard guard{};
+        if (!txEngine_.reservation_) return;
+        if (numBytes > kMaxDataSize) {
+            txEngine_.cancelReservation();
+            return;
+        }
+        txEngine_.reservation_->packet.node.srcNodeId = nodeId;
         txEngine_.submitAllocatedTxPacket(kMasterNode, PacketType::NodeData, numBytes);
     }
 
@@ -253,6 +262,10 @@ private:
             return;
         }
 
+        if (dataSize(rxPacket) > kMaxDataSize) {
+            stats_.rxInvalidDataSize++;
+            return;
+        }
         if (packetType(rxPacket) == PacketType::MasterReset) {
             removeFromNetwork();
             return;

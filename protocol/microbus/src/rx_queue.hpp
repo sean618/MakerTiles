@@ -17,7 +17,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 
 #include "microbus/src/diagnostics.hpp"
 #include "microbus/src/packet.hpp"
@@ -31,8 +30,13 @@ public:
     static_assert(MaxPackets > 2, "RxQueue needs at least 3 slots");
 
     void init() noexcept {
-        std::memset(pool_.data(), 0, sizeof(pool_));
+        // Reset may interrupt the application while it reads the front packet.
+        PacketEntry* borrowed = frontBorrowed_ ? *queue_.front() : nullptr;
+        for (auto& entry : pool_) {
+            if (&entry != borrowed) entry = {};
+        }
         queue_.clear();
+        if (borrowed) queue_.push(borrowed);
         maxLevel_ = 0;
     }
 
@@ -61,8 +65,9 @@ public:
 
     // Invalidate every queued packet from a node that has left (tombstone).
     void removeAllPackets(NodeId nodeId) noexcept {
-        queue_.forEachLive([nodeId](PacketEntry*& slot) {
-            if (slot != nullptr && slot->packet.node.srcNodeId == nodeId) {
+        PacketEntry* borrowed = frontBorrowed_ ? *queue_.front() : nullptr;
+        queue_.forEachLive([borrowed, nodeId](PacketEntry*& slot) {
+            if (slot != nullptr && slot != borrowed && slot->packet.node.srcNodeId == nodeId) {
                 slot->inUse = false;
                 slot = nullptr;
             }
@@ -74,25 +79,30 @@ public:
     // Peek the next data packet without removing it, skipping any tombstones
     // that have reached the front. Returns nullptr when none are ready.
     Packet* peekNextDataPacket() noexcept {
-        while (!queue_.empty()) {
+        for (;;) {
+            // A disconnect must not reclaim the front between lookup and pinning.
+            [[maybe_unused]] const detail::InterruptGuard guard{};
+            if (queue_.empty()) return nullptr;
             PacketEntry* entry = *queue_.front();
             if (entry == nullptr) {
                 queue_.pop();  // discard a tombstone and keep looking
             } else {
+                frontBorrowed_ = true;
                 return &entry->packet;
             }
         }
-        return nullptr;
     }
 
     // Release the front data packet back to the pool. Call only after a
     // successful peek (so the front is known non-null).
     bool popNextDataPacket() noexcept {
+        [[maybe_unused]] const detail::InterruptGuard guard{};
         PacketEntry** front = queue_.front();
         MB_ASSERT(front != nullptr && *front != nullptr, "pop with no ready packet");
         if (front == nullptr || *front == nullptr) {
             return false;
         }
+        frontBorrowed_ = false;
         (*front)->inUse = false;
         queue_.pop();
         return true;
@@ -101,6 +111,7 @@ public:
 private:
     std::array<PacketEntry, MaxPackets> pool_{};
     RingBuffer<PacketEntry*, MaxPackets> queue_{};
+    bool frontBorrowed_ = false;
     uint8_t maxLevel_ = 0;
 };
 

@@ -407,6 +407,8 @@ inline const char* commandName(Command command) {
 
 inline void writeNextPacketField(RawBusFieldPacket& txPacket, uint16_t& dataSize,
                                 const void* fieldData, uint32_t fieldSize) {
+    fpAssert(dataSize <= kMaxFpPacketDataSize && fieldSize <= size_t(kMaxFpPacketDataSize - dataSize),
+             "Metadata overflow");
     std::memcpy(&txPacket.data[dataSize], fieldData, fieldSize);
     dataSize += fieldSize;
 }
@@ -414,13 +416,18 @@ inline void writeNextPacketField(RawBusFieldPacket& txPacket, uint16_t& dataSize
 // Accepts either an owned std::string (host) or a const char* literal (MCU);
 // fpStrLen/fpStrData abstract the difference.
 inline void writeSendingRequestForString(RawBusFieldPacket& txPacket, uint16_t& dataSize,
-                                        const FpString& string) {
-    const uint8_t numBytes = static_cast<uint8_t>(fpStrLen(string));
-    // First byte is the size of the string...
-    txPacket.data[dataSize] = numBytes;
-    dataSize++;
-    // ...then the string itself.
-    writeNextPacketField(txPacket, dataSize, fpStrData(string), numBytes);
+                                        const FpString& string, uint16_t reservedBytes) {
+    // Keep room for the remaining fields, including any second length byte.
+    static_assert(kMaxFpPacketDataSize <= 255);
+    fpAssert(dataSize + reservedBytes < kMaxFpPacketDataSize, "No space for metadata length");
+    const size_t capacity = kMaxFpPacketDataSize - dataSize - reservedBytes - 1;
+    const char* text = fpStrData(string);
+    const size_t length = fpStrLen(string);
+    size_t count = std::min(length, capacity);
+    // When shortened, stop before a partial UTF-8 character.
+    while (count && count < length && (text[count] & 0xC0) == 0x80) --count;
+    txPacket.data[dataSize++] = static_cast<uint8_t>(count);
+    if (count) writeNextPacketField(txPacket, dataSize, text, count);
 }
 
 inline void txBoardInfoResponse(BoardInfo &boardInfo, OutgoingResponseState& state, RawBusFieldPacket& txPacket, uint16_t& dataSize) {
@@ -430,11 +437,11 @@ inline void txBoardInfoResponse(BoardInfo &boardInfo, OutgoingResponseState& sta
     txPacket.fieldIndex = 0;
     txPacket.numFields = 4;
     dataSize = 0;
-    writeSendingRequestForString(txPacket, dataSize, boardInfo.boardName);
-    writeSendingRequestForString(txPacket, dataSize, boardInfo.customName);
+    constexpr auto trailer = sizeof(boardInfo.uniqueId) + sizeof(boardInfo.numFields);
+    writeSendingRequestForString(txPacket, dataSize, boardInfo.boardName, trailer + 1);
+    writeSendingRequestForString(txPacket, dataSize, boardInfo.customName, trailer);
     writeNextPacketField(txPacket, dataSize, &boardInfo.uniqueId, sizeof(boardInfo.uniqueId));
     writeNextPacketField(txPacket, dataSize, &boardInfo.numFields, sizeof(boardInfo.numFields));
-    fpAssert(dataSize < kMaxFpPacketDataSize, "");
     state = OutgoingResponseState{};
 }
 
@@ -460,14 +467,15 @@ inline void txFieldInfoResponse(FpBoard& board, OutgoingResponseState& state, Ra
             currStartField++;
         }
     }
-    writeSendingRequestForString(txPacket, dataSize, fieldEntry->name);
+    constexpr auto trailer = sizeof(startFieldIndex) + sizeof(fieldEntry->span) + 1
+                           + sizeof(fieldEntry->size) + sizeof(fieldEntry->flags);
+    writeSendingRequestForString(txPacket, dataSize, fieldEntry->name, trailer + 1);
     writeNextPacketField(txPacket, dataSize, &startFieldIndex, sizeof(startFieldIndex));
     writeNextPacketField(txPacket, dataSize, &fieldEntry->span, sizeof(fieldEntry->span));
     writeNextPacketField(txPacket, dataSize, &fieldEntry->type, 1);
     writeNextPacketField(txPacket, dataSize, &fieldEntry->size, sizeof(fieldEntry->size));
     writeNextPacketField(txPacket, dataSize, &fieldEntry->flags, sizeof(fieldEntry->flags));
-    writeSendingRequestForString(txPacket, dataSize, fieldEntry->units);
-    fpAssert(dataSize < kMaxFpPacketDataSize, "Tx packet size exceeded");
+    writeSendingRequestForString(txPacket, dataSize, fieldEntry->units, 0);
     state = OutgoingResponseState{};
 }
 
@@ -480,7 +488,8 @@ inline void calcNumArrayFieldsToAccess(const FieldEntry& field, FieldIndex field
     const FieldIndex remainingFields = endFieldIndex - fieldIndex;
     const FieldIndex remainingArrayFields = fieldEntryStartFieldIndex + field.span - fieldIndex;
     numFields = std::min(remainingFields, remainingArrayFields);
-    fieldPtr = static_cast<uint8_t*>(field.ptr) + (field.size * fieldOffset);
+    // Callback-backed fields may have no direct storage.
+    fieldPtr = field.ptr ? static_cast<uint8_t*>(field.ptr) + field.size * fieldOffset : nullptr;
 }
 
 inline FieldIndex fillTxPacket(bool isDaemon, FpBoard& board, OutgoingResponseState& state, RawBusFieldPacket& txPacket, 
@@ -505,7 +514,7 @@ inline FieldIndex fillTxPacket(bool isDaemon, FpBoard& board, OutgoingResponseSt
                 void* fieldPtr = field.ptr;
                 uint32_t numBytes = field.size;
                 bool packetFull = false;
-                const uint32_t packetBytesRemaining = kMaxFpPacketDataSize - dataSize - 1;
+                const uint32_t packetBytesRemaining = kMaxFpPacketDataSize - dataSize;
 
                 // Not enough space.
                 if (packetBytesRemaining < numBytes) {
@@ -661,7 +670,7 @@ inline void sendFieldsTxPacket(bool isDaemon, FpBoard& board, OutgoingResponseSt
         state.numFields -= txPacket.numFields;
     }
 
-    fpAssert(dataSize < kMaxFpPacketDataSize, "Data overflowed packet");
+    fpAssert(dataSize <= kMaxFpPacketDataSize, "Data overflowed packet");
     if (state.numFields > 0 && txPacket.numFields == 0) {
         fpAssert(false, "Zero fields added to packet");
         state = OutgoingResponseState{};

@@ -37,9 +37,9 @@ namespace {
 
 constexpr uint32_t kResetSpiCount = 50;
 
-// The DMA transfers (MB_PACKET_SIZE-1)/2 16-bit words, matching the original.
+// DMA counts 16-bit words. SPI supplies the CRC separately.
 constexpr uint16_t kDmaWordCount =
-    static_cast<uint16_t>((microbus::kPacketSize - 1) / 2);
+    static_cast<uint16_t>(microbus::kDmaBytes / 2);
 
 inline void delayUs(TIM_HandleTypeDef* usTimer, uint32_t usec) {
     // A 16 bit timer counting in 1/10th of a microsec wraps every ~65 ms.

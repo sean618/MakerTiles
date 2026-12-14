@@ -21,13 +21,11 @@ namespace microbus {
 
 class NodeQueue {
 public:
-    // Number of ids currently held. Public because some callers (and the timer
-    // thread) read it directly; writes happen last and atomically in add().
+    // Callers must serialize mutations with other accesses. The count,
+    // member array and cursor form a single queue state.
     NodeId numNodes = 0;
 
     // Add a node id. No-op if already present. Returns false only if full.
-    // May be called from a separate (lower-priority) thread, hence the
-    // count-last ordering.
     bool add(NodeId nodeId) noexcept {
         if (numNodes >= kMaxNodes) {
             MB_ASSERT(false, "NodeQueue full");
@@ -39,7 +37,7 @@ public:
             }
         }
         ids_[numNodes] = nodeId;
-        ++numNodes;  // publish last so a concurrent reader never sees a hole
+        ++numNodes;
         return true;
     }
 

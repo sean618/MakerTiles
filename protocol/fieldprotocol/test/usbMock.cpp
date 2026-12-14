@@ -102,15 +102,17 @@ uint32_t daemonUsbSendTxPacket(uint8_t* data, uint16_t length) {
 }
 
 // Return number of bytes.
-uint16_t daemonUsbGetRxPacket(uint8_t* data) {
+int daemonUsbGetRxPacket(uint8_t* data, int capacity) {
     uint16_t numBytes = 0;
     uint8_t srcNodeId = 0;
     uint8_t* packet = testPeekRxPacket(daemonRxBuffer, numBytes, srcNodeId);
     if (packet == nullptr) {
         return 0;
     }
-    testPopRxPacket(daemonRxBuffer);
+    // Leave the packet queued if the caller needs a larger buffer.
+    if (!data || capacity < numBytes) return -1;
     std::memcpy(data, packet, numBytes);
+    testPopRxPacket(daemonRxBuffer);
     return numBytes;
 }
 

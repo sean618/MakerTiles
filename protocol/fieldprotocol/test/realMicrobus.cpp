@@ -125,7 +125,7 @@ void microbusTransferAllTxToRx(bool ignoreNode[kMaxNumNodes], uint8_t* numTxPack
 
     for (uint8_t n = 1; n < kMaxNumNodes; n++) {
         if (activeNodes[n]) {
-            Packet* txPacket;
+            Packet* txPacket = nullptr;
             Packet* rxPacket;
             microbusNode[n].updateTimeUs(kSlotTimeUs);
             microbusNode[n].fullDuplexBeginSlot(&txPacket, &rxPacket, false);
