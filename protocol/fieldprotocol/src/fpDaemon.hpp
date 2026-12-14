@@ -266,8 +266,14 @@ public:
                 if (newConnected) {
                     newConnectedBoardId[dstNodeId] = true;
                 } else {
-                    // Remove timed-out board.
-                    deleteBoardTable(dstNodeId);
+                    // Discovery order determines table positions, independently
+                    // of the node IDs assigned by the master.
+                    for (size_t slot = 0; slot < board.size(); ++slot) {
+                        if (board[slot] && board[slot]->nodeId == dstNodeId) {
+                            deleteBoardTable(slot);
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -370,7 +376,7 @@ private:
 
     void freeRequestsToNode(uint8_t dstNodeId) {
         for (Request& request : requests) {
-            if (request.dstNodeId == dstNodeId && request.returnData.data == nullptr) {
+            if (request.dstNodeId == dstNodeId && request.returnData.data != nullptr) {
                 requestCompleted(request);
             }
         }

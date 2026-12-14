@@ -142,7 +142,7 @@ def encode_field_data(values : list, num_values : int, field_type : int, size : 
         else:
             result = bytearray()
             for x in values:
-                result += x.to_bytes(size, 'little')
+                result += x.to_bytes(size, 'little', signed=True)
             return result
     elif field_type == FIELD_DATA_TYPE_FLOAT:
         if size == 4:
@@ -152,13 +152,13 @@ def encode_field_data(values : list, num_values : int, field_type : int, size : 
     elif field_type == FIELD_DATA_TYPE_UTF8_CHAR:
         return struct.pack(f"<{num_values}B", *map(ord, values))
     elif field_type == FIELD_DATA_TYPE_UTF8_STRING:
-        bytes = bytearray()
-        for str in values:
-            new_bytes = str.encode("utf-8")
+        result = bytearray()
+        for text in values:
+            new_bytes = text.encode("utf-8")
             new_bytes_len = len(new_bytes)
             assert new_bytes_len < 256
-            bytes += new_bytes_len.to_bytes(1, 'little') + new_bytes
-        return bytes
+            result += new_bytes_len.to_bytes(1, 'little') + new_bytes
+        return result
     # elif field_type == FIELD_DATA_TYPE_ENUM:
     #     return  value.to_bytes(1, "little")
 

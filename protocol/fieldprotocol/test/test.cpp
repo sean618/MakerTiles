@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "../src/fpCommon.hpp"
 #include "../src/fpDaemon.hpp"
@@ -29,7 +30,7 @@ static void runAllTests(bool randomBoards, uint32_t numBoards, uint32_t numItera
 #endif
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::printf("Start\n");
 
     // Seed all test randomness from FP_TEST_SEED (if set) or the clock, and log
@@ -43,7 +44,21 @@ int main() {
         std::fprintf(fp::logfile, "Start\n");
     }
 
+    std::fflush(stdout);
+#ifndef USE_MOCK_MICROBUS
+    if (argc == 2 && std::strcmp(argv[1], "--outages") == 0) {
+        testPartialOutages();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--recovery") == 0) {
+        testLinkRecovery(1);
+        testLinkRecovery(microbus::kMaxScheduledSlots);
+        return 0;
+    }
+#endif
+    if (argc != 1) return 2;
     testBasic();
+    testFieldBoundaries();
 
     uint32_t numIterations = 1;
     runAllTests(false, kMasterNodeSystemNumNodes - 1, 1);

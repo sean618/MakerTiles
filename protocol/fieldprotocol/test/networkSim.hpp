@@ -166,10 +166,17 @@ public:
 #ifndef USE_MOCK_MICROBUS
 class RealMicrobusSim : public NetworkSim {
 public:
+    explicit RealMicrobusSim(uint8_t slots = 1) : scheduledSlots(slots) {}
+    uint8_t scheduledSlots;
+    LinkFaults downlink{};
+    LinkFaults uplink{};
+
     const char* name() const override { return "REAL_MICROBUS"; }
 
     void initNetwork(const bool nodeActive[fp::kMaxNumNodes]) override {
-        microbusInitNetwork(const_cast<bool*>(nodeActive));
+        downlink = {};
+        uplink = {};
+        microbusInitNetwork(nodeActive, scheduledSlots);
         usbMockInitNetwork();
     }
 
@@ -184,15 +191,9 @@ public:
 
     void step(System& sys, bool ignoreNode[fp::kMaxNumNodes]) override {
         uint8_t numTxPacketsFreed = 0;
-        microbusTransferAllTxToRx(ignoreNode, &numTxPacketsFreed);
+        microbusTransferAllTxToRx(ignoreNode, &numTxPacketsFreed, downlink, uplink);
         usbMockTransferAllTxToRx();
-        sys.master.processAllRx(numTxPacketsFreed);
-        for (uint32_t i = 1; i < fp::kMaxNumNodes; i++) {
-            if (sys.nodes[i].has_value()) {
-                sys.nodes[i]->processRxTx();
-                microbusNodeUpdateTimeUs(microbusNodeItf[i], microbus::kSlotTimeUs);
-            }
-        }
+        networkSimDetail::driveMasterAndNodes(sys, numTxPacketsFreed);
     }
 };
 #endif

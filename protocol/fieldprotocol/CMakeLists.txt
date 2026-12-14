@@ -58,5 +58,8 @@ add_compile_definitions(USE_MOCK_MICROBUS)
 target_compile_definitions(fieldprotocol_tests PRIVATE USE_FP_DAEMON USE_MOCK_MICROBUS)
 
 # Enable testing
+# These host tests use assert even in optimised builds.
+target_compile_options(fieldprotocol_tests PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+
 enable_testing()
 add_test(NAME fieldprotocol_unit COMMAND fieldprotocol_tests)

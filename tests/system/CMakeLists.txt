@@ -23,8 +23,15 @@ file(GLOB TEST_SOURCES
 list(FILTER TEST_SOURCES EXCLUDE REGEX "fieldprotocol/test/pythonApi.cpp")
 
 add_executable(system_tests ${TEST_SOURCES})
+target_include_directories(system_tests PRIVATE ${REPO_ROOT}/protocol)
 # Real microbus (no USE_MOCK_MICROBUS); C daemon stand-in enabled.
 target_compile_definitions(system_tests PRIVATE USE_FP_DAEMON)
 
+# These host tests use assert even in optimised builds.
+target_compile_options(system_tests PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+
 enable_testing()
-# add_test(NAME system_integration COMMAND system_tests)
+add_test(NAME system_integration COMMAND system_tests)
+add_test(NAME system_recovery COMMAND system_tests --recovery)
+add_test(NAME system_outages COMMAND system_tests --outages)
+set_tests_properties(system_integration system_recovery system_outages PROPERTIES TIMEOUT 240 LABELS "system")

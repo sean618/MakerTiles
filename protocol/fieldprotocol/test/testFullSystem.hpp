@@ -12,3 +12,8 @@ void masterOnlyTest(NetworkSim& sim, bool useRandomBoards, uint32_t numIteration
 void multiNodeTest(NetworkSim& sim, bool useRandomBoards, uint32_t numNodes, uint32_t numIterations);
 void multiNodeWithDisconnectsTest(NetworkSim& sim, bool useRandomBoards, uint32_t numNodes,
                                   uint32_t numIterations);
+
+#ifndef USE_MOCK_MICROBUS
+void testPartialOutages();
+void testLinkRecovery(uint8_t scheduledSlots);
+#endif

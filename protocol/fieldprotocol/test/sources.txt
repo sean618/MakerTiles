@@ -19,3 +19,4 @@ test.cpp              test
 testBasic.cpp         test
 testFullSystem.cpp    test
 pythonApi.cpp         lib
+testBoundaries.cpp    test

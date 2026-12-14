@@ -9,7 +9,14 @@
 
 namespace microbus::test {
 
-static const Packet kNullPacket{};
+// SPI supplies the CRC. Empty packets only have a header in memory.
+static void transferPacket(Packet* rx, const Packet* tx) noexcept {
+    *rx = {};
+    if (!tx) return;
+    const auto type = packetType(tx);
+    const bool empty = type == PacketType::MasterEmpty || type == PacketType::NodeEmpty;
+    std::memcpy(rx, tx, empty ? kHeaderSize : kDmaBytes);
+}
 
 static constexpr uint8_t kSingleChannelScheduledSlots = 4;
 
@@ -107,8 +114,7 @@ static void runSingleChannel(TestMaster* master, TestNode* nodes[], bool ignoreN
                     }
                 } else {
                     Packet* nodeRxPacket = node->rxBuffer();
-                    std::memcpy(nodeRxPacket, masterTxPacket ? masterTxPacket : &kNullPacket,
-                                sizeof(Packet));
+                    transferPacket(nodeRxPacket, masterTxPacket);
                     node->halfDuplexReceive(false);
                 }
             }
@@ -117,7 +123,7 @@ static void runSingleChannel(TestMaster* master, TestNode* nodes[], bool ignoreN
 
         if (!masterTx) {
             Packet* masterRxPacket = master->rxBuffer();
-            std::memcpy(masterRxPacket, nodeTxData ? nodeTxData : &kNullPacket, sizeof(Packet));
+            transferPacket(masterRxPacket, nodeTxData);
             master->halfDuplexReceive(false);
         }
     }
@@ -164,13 +170,12 @@ static void runDualChannel(TestMaster* master, TestNode* nodes[], bool ignoreNod
                     }
                 }
 
-                std::memcpy(nodeRxPacket, masterTxPacket ? masterTxPacket : &kNullPacket,
-                            sizeof(Packet));
+                transferPacket(nodeRxPacket, masterTxPacket);
             }
             checkAllNodesHaveDistinctIds(i, nodes, numNodes);
         }
 
-        std::memcpy(masterRxPacket, nodeTxData ? nodeTxData : &kNullPacket, sizeof(Packet));
+        transferPacket(masterRxPacket, nodeTxData);
     }
 }
 

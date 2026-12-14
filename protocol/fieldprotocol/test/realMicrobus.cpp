@@ -38,11 +38,10 @@ uint64_t cycleIndex = 0;
 namespace {
 
 constexpr uint8_t kMaxMasterNodeTxBufferSize = 5;
-constexpr uint8_t kMaxMasterNodeRxBufferSize = 6;
-constexpr uint8_t kMaxNodeRxBufferSize = 6;
+constexpr uint8_t kMaxMasterNodeRxBufferSize = 5;
 
 microbus::Master<kMaxMasterNodeRxBufferSize> microbusMaster;
-microbus::Node<kMaxNodeRxBufferSize> microbusNode[kMaxNodes];
+SimNode microbusNode[kMaxNodes];
 bool activeNodes[kMaxNodes];
 
 }  // namespace
@@ -66,27 +65,27 @@ bool MicrobusMasterInterface::popRxPacket() {
 
 // ---- Node interface ---- //
 uint8_t* MicrobusNodeInterface::allocateTxPacket() {
-    return static_cast<microbus::Node<kMaxNodeRxBufferSize>*>(node)->allocateTxPacket();
+    return node->allocateTxPacket();
 }
 void MicrobusNodeInterface::submitTxPacket(uint8_t dstNodeId, uint16_t numBytes) {
-    static_cast<microbus::Node<kMaxNodeRxBufferSize>*>(node)->submitTxPacket(dstNodeId, numBytes);
+    node->submitTxPacket(dstNodeId, numBytes);
 }
 uint8_t* MicrobusNodeInterface::peekRxPacket(uint16_t& numBytes, uint8_t& srcNodeId) {
-    return static_cast<microbus::Node<kMaxNodeRxBufferSize>*>(node)->peekRxData(&numBytes, &srcNodeId);
+    return node->peekRxData(&numBytes, &srcNodeId);
 }
 bool MicrobusNodeInterface::popRxPacket() {
-    return static_cast<microbus::Node<kMaxNodeRxBufferSize>*>(node)->popRxData();
+    return node->popRxData();
 }
 uint8_t MicrobusNodeInterface::getNodeId() const {
-    return static_cast<microbus::Node<kMaxNodeRxBufferSize>*>(node)->nodeId;
+    return node->nodeId;
 }
 
 uint32_t microbusGetMaxTxCredits() {
     return kMaxMasterNodeTxBufferSize;
 }
 
-void microbusInitNetwork(bool nodeActive[]) {
-    uint8_t numTxNodesScheduled = 1;
+void microbusInitNetwork(const bool nodeActive[], uint8_t numTxNodesScheduled) {
+    microbusMaster = {};
     microbusMaster.init(numTxNodesScheduled);
 
     activeNodes[0] = false;
@@ -106,61 +105,61 @@ void microbusInitNetwork(bool nodeActive[]) {
 // ===================================== //
 
 namespace {
-const Packet nullPacket = {0};
+// Empty slots only have a PacketStub. Avoid reading past it in the simulator.
+// Poison all bytes outside the transfer so oversized reads cannot pass by luck.
+Packet transfer(const Packet* source, LinkFaults& faults) {
+    faults.crcError = false;
+    if (!source) return {};
+    const auto type = packetType(source);
+    const bool data = type == PacketType::MasterData || type == PacketType::NodeData;
+    if (data && faults.drop) {
+        --faults.drop;
+        return {};
+    }
+    Packet wire{};
+    const bool empty = type == PacketType::MasterEmpty || type == PacketType::NodeEmpty;
+    std::memset(&wire, 0xa5, sizeof(wire));
+    std::memcpy(&wire, source, empty ? kHeaderSize : kDmaBytes);
+    if (data && faults.corrupt) {
+        --faults.corrupt;
+        faults.crcError = true;
+        reinterpret_cast<uint8_t*>(&wire)[kHeaderSize] ^= 1;
+    }
+    return wire;
 }
+}  // namespace
 
-void microbusTransferAllTxToRx(bool ignoreNode[kMaxNumNodes], uint8_t* numTxPacketsFreed) {
-    microbus::cycleIndex++;
-    bool allowNodeTxOverlaps = true;
-
+void microbusTransferAllTxToRx(const bool ignoreNode[], uint8_t* numTxPacketsFreed,
+                               LinkFaults& downlink, LinkFaults& uplink) {
+    ++microbus::cycleIndex;
     microbusMaster.updateTimeUs(kSlotTimeUs);
-    Packet* masterRxPacket;
-    Packet* masterTxPacket;
-    microbusMaster.fullDuplexBeginSlot(&masterTxPacket, &masterRxPacket, false);
+    Packet* masterRx;
+    Packet* masterTx;
+    microbusMaster.fullDuplexBeginSlot(&masterTx, &masterRx, uplink.crcError);
+    const bool previousCrcError = downlink.crcError;
+    const Packet broadcast = transfer(masterTx, downlink);
     *numTxPacketsFreed = microbusMaster.fullDuplexEndSlot();
 
-    Packet* nodeTxPacket = nullptr;
-    uint32_t numNodeTxPackets = 0;
-    uint8_t lastTxN = 0;
-
-    for (uint8_t n = 1; n < kMaxNumNodes; n++) {
-        if (activeNodes[n]) {
-            Packet* txPacket = nullptr;
-            Packet* rxPacket;
-            microbusNode[n].updateTimeUs(kSlotTimeUs);
-            microbusNode[n].fullDuplexBeginSlot(&txPacket, &rxPacket, false);
-            if (txPacket != nullptr) {
-                if (numNodeTxPackets > 0 && kMicrobusLogging) {
-                    MB_LOG("Overlap occurred between idx:%u and %u\n", lastTxN, n);
-                }
-                lastTxN = n;
-                numNodeTxPackets++;
-                if (!ignoreNode[n]) {
-                    nodeTxPacket = txPacket;
-                }
-            }
-            microbusNode[n].fullDuplexEndSlot();
-            std::memcpy(rxPacket, (masterTxPacket && !ignoreNode[n]) ? masterTxPacket : &nullPacket,
-                        sizeof(Packet));
+    const Packet* reply = nullptr;
+    bool collision = false;
+    for (uint8_t n = 1; n < kMaxNumNodes; ++n) {
+        if (!activeNodes[n]) continue;
+        Packet* tx = nullptr;
+        Packet* rx;
+        microbusNode[n].updateTimeUs(kSlotTimeUs);
+        microbusNode[n].fullDuplexBeginSlot(&tx, &rx, previousCrcError);
+        if (tx && !ignoreNode[n]) {
+            if (reply) collision = true;
+            reply = tx;
         }
+        microbusNode[n].fullDuplexEndSlot();
+        *rx = ignoreNode[n] ? Packet{} : broadcast;
     }
-
-    if (numNodeTxPackets > 1) {
-        if (allowNodeTxOverlaps) {
-            nodeTxPacket = nullptr;
-        } else {
-            assert(0);
-        }
-    }
-    std::memcpy(masterRxPacket, nodeTxPacket ? nodeTxPacket : &nullPacket, sizeof(Packet));
+    *masterRx = transfer(collision ? nullptr : reply, uplink);
 }
 
 void microbusGetConnectedNodesBitField(uint8_t connectedNodesBitfield[kMaxNodes / 8]) {
     microbusMaster.getConnectedNodes(connectedNodesBitfield);
-}
-
-void microbusNodeUpdateTimeUs(MicrobusNodeInterface& itf, uint32_t usIncr) {
-    static_cast<microbus::Node<kMaxNodeRxBufferSize>*>(itf.node)->updateTimeUs(usIncr);
 }
 
 #endif

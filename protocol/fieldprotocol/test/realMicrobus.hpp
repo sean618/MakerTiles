@@ -15,9 +15,8 @@
 
 #include "testCommon.hpp"
 
-// Adapts the real microbus Master/Node transports to fp::FpInterface. The
-// concrete classes are templated on the rx buffer size, so the interface holds
-// a type-erased pointer plus thunks supplied at init time.
+// Match the four RX and four TX entries on the small STM32G0 boards.
+using SimNode = microbus::Node<4, 4>;
 class MicrobusMasterInterface : public fp::FpInterface {
 public:
     uint8_t* allocateTxPacket() override;
@@ -34,16 +33,24 @@ public:
     bool popRxPacket() override;
     uint8_t getNodeId() const override;
 
-    void* node = nullptr;  // Node<kMaxNodeRxBufferSize>*
+    SimNode* node = nullptr;
 };
 
 extern MicrobusMasterInterface microbusMasterNodeItf;
 extern MicrobusNodeInterface microbusNodeItf[fp::kMaxNumNodes];
 
-void microbusInitNetwork(bool nodeActive[]);
+// Faults apply to data frames only. A CRC failure is reported on the
+// following beginSlot, just like the DMA pipeline on the boards.
+struct LinkFaults {
+    unsigned drop = 0;
+    unsigned corrupt = 0;
+    bool crcError = false;
+};
+
+void microbusInitNetwork(const bool nodeActive[], uint8_t scheduledSlots);
 uint32_t microbusGetMaxTxCredits();
-void microbusTransferAllTxToRx(bool ignoreNode[fp::kMaxNumNodes], uint8_t* numTxPacketsFreed);
+void microbusTransferAllTxToRx(const bool ignoreNode[], uint8_t* numTxPacketsFreed,
+                               LinkFaults& downlink, LinkFaults& uplink);
 void microbusGetConnectedNodesBitField(uint8_t connectedNodesBitfield[microbus::kMaxNodes / 8]);
-void microbusNodeUpdateTimeUs(MicrobusNodeInterface& itf, uint32_t usIncr);
 
 #endif

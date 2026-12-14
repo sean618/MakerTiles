@@ -114,14 +114,24 @@ ctest --test-dir build --rerun-failed --output-on-failure
 
 | CTest name           | What it covers                                              |
 |----------------------|-------------------------------------------------------------|
-| `microbus_unit`      | MicroBus transport unit tests (host).                       |
-| `fieldprotocol_unit` | Field Protocol unit tests against a mock MicroBus.          |
-| `system_integration` | Full C stack (node + master) over the real MicroBus.        |
-| `python_unit`        | Python Field-Protocol encode/decode round trips.            |
-| `python_integration` | The real Python daemon driving the C protocol via the .so.  |
+| `microbus_unit` | Queue capacity, packet validation, sequence wraparound, acknowledgements and retries. |
+| `microbus_interrupts` | Cortex-M interrupt mask restoration and resets during packet reads and writes using simulated CMSIS calls. |
+| `fieldprotocol_unit` | Fragmentation, permissions, malformed frames, flow control and request cleanup with a mock bus. |
+| `system_integration` | Node and master protocol stacks over simulated links with up to 49 nodes. |
+| `system_recovery` | Packet loss, CRC errors, duplicate write detection and reconnects with one and four scheduled slots. |
+| `system_outages` | Nine boards disconnect and rejoin in groups while the remaining boards exchange data. |
+| `python_unit` | Wire formats, numeric limits, raw bytes and native reply handling. |
+| `python_integration` | The Python daemon driving the native protocol through the shared library. |
 
-`python_integration` is the suite that exercises both languages together, so it
-is the one that catches C↔Python wire-contract drift.
+To reproduce a system test failure, use the seed printed by the failing test
+in place of 123 and run the following command from the project root.
+
+```bash
+FP_TEST_SEED=123 ctest --test-dir build -L system --output-on-failure
+```
+
+The system tests simulate packet transfers on the host. Verifying interrupt
+timing and DMA behaviour on the STM32 requires hardware.
 
 The firmware board projects under `firmware/Boards/` are separate
 STM32CubeIDE/CMake projects and are **not** part of the host build above — they
