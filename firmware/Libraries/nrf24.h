@@ -26,7 +26,6 @@ bool initNrf24(const Nrf24Config* config);
 bool nrf24Listen(void);
 bool nrf24Transmit(const uint8_t payload[32]);
 Nrf24Event pollNrf24(uint8_t payload[32]);
-bool nrf24PowerDown(void);
 
 #ifdef __cplusplus
 }

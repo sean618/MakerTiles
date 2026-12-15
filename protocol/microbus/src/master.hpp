@@ -183,6 +183,9 @@ public:
         return txEngine_.bufferedCount(nodeId);
     }
 
+    bool hasPendingTx() const { return txEngine_.totalBuffered() != 0; }
+    bool hasPendingRx() const { return rxQueue_.hasData(); }
+
     // Number of fully-joined nodes (excluding the master). Side-effect free:
     // a plain read of the active-node set, unlike getConnectedNodes(). Used by
     // the SPI driver's "have we heard any node lately?" health check.

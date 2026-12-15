@@ -2,7 +2,6 @@
 
 #include "microbus/src/wireless.hpp"
 #include <new>
-#include "power.hpp"
 
 namespace microbus::wireless {
 
@@ -85,8 +84,7 @@ public:
     AgentType& agent() { return agent_; }
     Packet& probe() { return probe_; }
 
-    void select(Role next, uint64_t uid, Power* power = nullptr,
-                const typename Endpoint::Table* diagnostics = nullptr) {
+    void select(Role next, uint64_t uid, const typename Endpoint::Table* diagnostics = nullptr) {
         if (next == role_) return;
         if (role_ == Role::Controller) controller_.~ControllerType();
         if (role_ == Role::Agent) agent_.~AgentType();
@@ -101,10 +99,10 @@ public:
                 break;
             case Role::Agent:
                 new (&agent_) AgentType{};
-                agent_.init(uid, 1, power != nullptr);
-                agent_.enabled = power != nullptr;
-                if (power) agent_.fields.init(*power, uid, diagnostics);
-                agent_.slot.enableWake(uid);
+                agent_.init(uid, 1, diagnostics != nullptr);
+                agent_.enabled = diagnostics != nullptr;
+                if (diagnostics) agent_.fields.init(uid, diagnostics);
+                agent_.slot.enableDiscovery(uid);
                 break;
         }
         role_ = next;
@@ -127,7 +125,7 @@ public:
         if (nowUs - nextRadioUs_ >= FrameType::slotUs) nextRadioUs_ = nowUs;
         nextRadioUs_ += FrameType::slotUs;
         const bool send = role_ == Role::Controller
-            ? controller_.slot.begin(controller_.radio, out)
+            ? controller_.beginRadio(out)
             : agent_.slot.begin(agent_.radio, out, nowUs);
         awaitingRadio_ = !send;
         return send;

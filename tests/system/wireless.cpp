@@ -1,6 +1,8 @@
 #include "fieldprotocol/test/testFullSystem.hpp"
 #include "Libraries/wireless.h"
+#include "Libraries/batteryPowerFields.hpp"
 #include <cassert>
+#include <cstdio>
 
 namespace {
 using namespace microbus;
@@ -42,25 +44,15 @@ uint8_t spi(MasterLink& master, Nodes&... nodes) {
 
 struct WirelessSim : RealMicrobusSim {
     RootPort port;
-    bool lowPower = false;
-    Power settings[2]{};
-    uint32_t wakeAt[2]{};
-    unsigned transmissions = 0;
+    uint32_t assertions = 0;
+    fp::FieldEntry diagnostic{&assertions, "assert_count", 1, fp::FieldDataType::Uint, 4, fp::FieldFlags::Gettable};
+    fp::FieldTable diagnostics{&diagnostic, 1};
+    bool exposeAgents = false;
+    bool powered[2]{true, true};
+    unsigned transmissions = 0, uplinks = 0;
     void selectAgent(Board& b, unsigned i) {
-        if (wakeAt[i]) {
-            if (time < wakeAt[i]) return;
-            wakeAt[i] = 0;
-            ++settings[i].wakes;
-        }
-        if (b.role() != Role::Agent) settings[i].begin(time);
-        b.select(detector[i + 1].observe(time, false, false), 101 + i,
-                 lowPower ? &settings[i] : nullptr);
-        if (lowPower && b.role() == Role::Agent) {
-            if (auto seconds = settings[i].poll(time, b.agent().drained())) {
-                wakeAt[i] = time + seconds * 1000000u;
-                b.select(Role::Listening, 0);
-            }
-        }
+        const auto role = powered[i] ? detector[i + 1].observe(time, false, false) : Role::Listening;
+        b.select(role, 101 + i, exposeAgents ? &diagnostics : nullptr);
     }
     Board bridge, left, right;
     Detector detector[3];
@@ -93,7 +85,12 @@ struct WirelessSim : RealMicrobusSim {
             if (board->role() != Role::Agent) continue;
             Payload tx{};
             if (board->beginRadio(tx, time)) {
-                assert(!sending);
+                ++uplinks;
+                // Only an unsolicited wake request can contend with the master.
+                if (sending) {
+                    assert((tx[0] & 15) == uint8_t(PacketType::NewNodeRequest));
+                    continue;
+                }
                 reply = tx;
                 ++replies;
             } else {
@@ -104,6 +101,7 @@ struct WirelessSim : RealMicrobusSim {
     }
     void step(System& sys, bool[]) override {
         time += 500;
+        port.net.updateTimeMs(time / 1000);
         bridge.select(detector[0].observe(time, true, true), 100);
         selectAgent(left, 0);
         selectAgent(right, 1);
@@ -122,53 +120,104 @@ struct WirelessSim : RealMicrobusSim {
         networkSimDetail::driveMasterAndNodes(sys, port.net.applicationCredits(freed));
     }
 };
-void sleepTest() {
+void batteryTest() {
+    battery::Power power;
+    power.begin(UINT32_MAX - 100);
+    power.requested = 60;
+    assert(!power.poll(UINT32_MAX - 100));
+    assert(!power.poll(148));
+    assert(power.poll(149) == 60);
+    power.resume(150, battery::Power::Button);
+    assert(!power.requested && power.wakes == 1 && power.lastAwakeMs == 250);
+    power.requested = 5;
+    assert(!power.poll(200));
+    power.requested = 0;
+    assert(!power.poll(500));
+    power.untilButton = true;
+    assert(!power.poll(600));
+    assert(!power.poll(850, true));
+    assert(power.poll(2600, true) == battery::Power::buttonOnly);
+    power.resume(2601, battery::Power::Button);
+    assert(!power.untilButton && !power.poll(3000));
+    power.fallback = 600;
+    power.awakeSeconds = 10;
+    const auto record = battery::Power::record(power.settings());
+    power = {};
+    power.restoreRecord(record);
+    power.restoreRecord(record ^ 1);
+    power.begin(0);
+    assert(!power.poll(9999) && !power.poll(10000));
+    assert(power.poll(10250) == 600);
+    power.resume(10251, battery::Power::Timer);
+    assert(power.wakes == 1 && !power.poll(10252));
+    assert(!power.poll(20251) && power.poll(20501) == 600);
+    power.resume(20502, battery::Power::Failure);
+    assert(power.wakes == 1 && !power.poll(20503));
+}
+
+void idleTest() {
     WirelessSim sim;
-    sim.lowPower = true;
+    sim.exposeAgents = true;
     System sys;
     buildSystem(sys, sim, false, 5);
+    battery::Power power;
+    battery::PowerFields fields{power};
+    fp::BoardInfo info{"battery", "battery", 502, 0};
+    const fp::FieldTable* table = &fields.table;
+    sys.nodes[2]->init(sim.nodeBusItf(2), info, &table, 1);
     sys.daemon.init(sim.daemonItf(), [&] { sys.pump(); });
     auto pump = [&](unsigned n) { while (n--) sys.pump(); };
-    pump(4000);
-    sys.daemon.updateConnectedBoards();
-    for (unsigned i = 0; i < 2; ++i) {
-        const auto id = sim.port.net.find(101 + i);
-        assert(id);
-        bool found = false;
-        for (auto& b : sys.daemon.board) {
-            if (b && b->nodeId == id) {
-                assert(b->boardInfo.boardName == "wireless");
-                assert(b->tables[0]->fields[0].name == "sleep_seconds");
-                found = true;
-            }
-        }
-        assert(found);
-        uint32_t seconds = i ? 600 : 60;
-        sys.daemon.setFields(id, 0, 1, reinterpret_cast<uint8_t*>(&seconds), 4);
-        pump(1200);
-        assert(sim.wakeAt[i] && sim.settings[i].requested == seconds);
-    }
-    pump(5000);
-    const auto before = sim.transmissions;
-    pump(10000);
-    assert(sim.transmissions == before);
-    sys.daemon.updateConnectedBoards();
-    // Skip the quiet remainder without running a minute of empty SPI slots.
-    sim.time = sim.wakeAt[0];
     pump(6000);
-    assert(sim.port.net.find(101) && !sim.port.net.find(102));
+    assert(sim.port.net.find(502) && sim.port.net.find(505));
+    sim.powered[1] = false;
+    pump(6000);
+    assert(!sim.port.net.find(505));
+    auto frames = sim.transmissions + sim.uplinks;
+    pump(6000);
+    const auto idle = sim.transmissions + sim.uplinks - frames;
+    std::printf("Idle frames in 3s with one agent: %u\n", idle);
+    assert(idle > 0 && idle < 90 && sim.port.net.find(502));
     sys.daemon.updateConnectedBoards();
-    uint32_t count = 0;
-    sys.daemon.getFields(sim.port.net.find(101), 3, 1, reinterpret_cast<uint8_t*>(&count), 4);
-    assert(count == 1);
+    // Send a real FieldProtocol command immediately after a long pause starts.
+    auto& slot = sim.bridge.controller().slot;
+    for (unsigned n = 0; n < 3000 && slot.pause < 480; ++n) pump(1);
+    assert(slot.pause >= 480);
+    const auto start = sim.time;
+    uint32_t seconds = 60;
+    sys.daemon.setFields(sim.port.net.find(502), 0, 1, reinterpret_cast<uint8_t*>(&seconds), 4);
+    for (unsigned n = 0; n < 200 && !power.requested; ++n) pump(1);
+    assert(power.requested == seconds && sim.time - start < 100000);
+    assert(!power.poll(sim.time / 1000));
+    pump(500);
+    assert(power.poll(sim.time / 1000) == seconds);
+    sim.powered[0] = false;
+    pump(6000);
+    frames = sim.transmissions + sim.uplinks;
+    pump(4000);
+    assert(sim.transmissions + sim.uplinks == frames);
+    power.resume(sim.time / 1000, battery::Power::Button);
+    for (unsigned i = 2; i <= 5; ++i) sim.tiles[i].reset();
+    sim.powered[0] = sim.powered[1] = true;
+    pump(6000);
+    assert(sim.port.net.find(502) && sim.port.net.find(505));
+    sys.daemon.updateConnectedBoards();
+    uint32_t reason = 0;
+    sys.daemon.getFields(sim.port.net.find(502), 5, 1, reinterpret_cast<uint8_t*>(&reason), 4);
+    assert(reason == battery::Power::Button);
+    // A short button press can restart the agent before its old lease expires.
+    sim.powered[1] = false;
+    pump(6000);
+    sim.powered[0] = false;
+    pump(700);
+    sim.tiles[2].reset();
+    sim.tiles[3].reset();
+    sim.powered[0] = true;
+    for (unsigned i = 0; i < 10000; ++i) {
+        pump(1);
+        assert(sim.bridge.controller().radio.numActiveNodes() <= 1);
+    }
+    assert(sim.port.net.find(101) && sim.port.net.find(502));
     sys.daemon.deleteFieldProtocol();
-
-    Power unattended;
-    unattended.fallback = 300;
-    unattended.awakeSeconds = 10;
-    unattended.begin(0);
-    assert(!unattended.poll(10000000, false));
-    assert(unattended.poll(12000000, false) == 300);
 }
 } // namespace
 
@@ -199,7 +248,8 @@ static void membershipCapacityTest() {
 
 void testWirelessSystem() {
     membershipCapacityTest();
-    sleepTest();
+    batteryTest();
+    idleTest();
     Packet probe{};
     setVersionAndType(&probe, PacketType::NodeEmpty);
     assert(!Detector::isMasterFrame(probe, true));

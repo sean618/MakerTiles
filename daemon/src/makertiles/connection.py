@@ -7,8 +7,6 @@ import threading
 import serial
 import serial.tools.list_ports
 
-import time
-
 from . import field_protocol
 
 # The MakerTiles master node enumerates as a 10 Mbaud CDC serial device.
@@ -36,7 +34,8 @@ class Connection:
                 raise Exception("No MakerTiles device found. Check it is plugged in.")
 
         try:
-            self.port = serial.Serial(port_name, baudrate=BAUD_RATE, write_timeout=1.0, timeout=0.0)
+            self.port = serial.Serial(port_name, baudrate=BAUD_RATE, write_timeout=1.0, timeout=0.05)
+            self._prev_read_data = b""
             return port_name
         except serial.SerialException as e:
             if self.logger is not None:
@@ -51,7 +50,7 @@ class Connection:
                 raise Exception("Connection not open")
             with self._lock:
                 num_written = self.port.write(packet)
-                self.logger.info(f"Tx: {num_written} bytes")
+                self.logger.debug("Tx: %d bytes", num_written)
             # print(f"Write data: {packet}")
             assert len(packet) == num_written
             return num_written
@@ -65,46 +64,40 @@ class Connection:
 
 
     def read(self):
+        """Return complete packets, an empty list on timeout, or None on disconnect."""
         try:
+            port = self.port
+            if port is None:
+                return None
+
+            # Block for the first byte, then drain only bytes already available.
+            # Waiting for a large read to time out stalls the credit return path.
+            data = port.read(port.in_waiting or 1)
+            if not data:
+                return []
+            if len(data) == 1:
+                waiting = port.in_waiting
+                if waiting:
+                    data += port.read(waiting)
+
+            stream = self._prev_read_data + data
+            prefix = field_protocol.PACKET_SIZE_PREFIX_LEN
             packets = []
-            if self.port is None:
-                raise Exception("Connection not open")
-            
-            self.port.timeout = 0.001
-
-            data = self.port.read(1000000)
-            # if len(data) > 0:
-            #     self.logger.info(f"Read {len(data)} bytes")
-
-            if data:
-                # if len(self._prev_read_data) > 0:
-                #     self.logger.info(f"Adding {len(self._prev_read_data)} prev bytes")
-
-                read_data = self._prev_read_data + data
-                self._prev_read_data = bytes()
-
-                idx = 0
-                prefix_len = field_protocol.PACKET_SIZE_PREFIX_LEN
-                while idx < len(read_data):
-                    packet_size = int.from_bytes(read_data[idx:idx + prefix_len], byteorder='little', signed=False)
-                    if packet_size < field_protocol.MIN_PACKET_SIZE:
-                        self.logger.info(f'packet_size < {field_protocol.MIN_PACKET_SIZE}, packet_size:{packet_size}, prevLength:{len(self._prev_read_data)}, newLength:{len(data)}, idx:{idx}, data:{read_data[idx:].hex()}')
-                        break
-                    if packet_size > field_protocol.MAX_FRAMED_PACKET_SIZE:
-                        self.logger.info(f"packet_size > {field_protocol.MAX_FRAMED_PACKET_SIZE} - {packet_size}")
-                        break
-                    if len(read_data[idx:]) < packet_size:
-                        self._prev_read_data = read_data[idx:]
-                        # self.logger.info(f"Packet size: {packet_size}, Storing {len(self._prev_read_data)}, data:{self._prev_read_data}")
-                        break
-                    packets.append(read_data[idx + prefix_len : idx + packet_size])
-                    # self.logger.info(f"Got packet: size:{packet_size}, data:{read_data[idx + prefix_len : idx + packet_size].hex()}")
-                    idx += packet_size
+            pos = 0
+            while len(stream) - pos >= prefix:
+                size = int.from_bytes(stream[pos:pos + prefix], "little")
+                if not field_protocol.MASTER_DAEMON_HEADER_SIZE <= size <= field_protocol.MAX_FRAMED_PACKET_SIZE:
+                    raise ValueError(f"Invalid FieldProtocol frame size {size}")
+                if len(stream) - pos < size:
+                    break
+                packets.append(stream[pos + prefix:pos + size])
+                pos += size
+            self._prev_read_data = stream[pos:]
             return packets
         except Exception:
             self.logger.exception("Read failed, closing port")
             self.close()
-            return []
+            return None
 
     def close(self):
         if self.port is not None:

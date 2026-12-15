@@ -8,10 +8,47 @@
 
 #include "../src/fpCommon.hpp"
 #include "../src/fpDaemon.hpp"
+#include "../src/daemonRxQueue.hpp"
 #include "networkSim.hpp"
 #include "testBasic.hpp"
 #include "testCommon.hpp"
 #include "testFullSystem.hpp"
+
+static void testDaemonRxQueue() {
+    fp::DaemonRxQueue<3> queue;
+    constexpr auto size = fp::kFpDaemonHeaderBytes;
+    uint8_t frames[3 * size]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        frames[i * size] = size;
+        frames[i * size + 2] = i;
+    }
+    // A split prefix followed by more frames than fit in the ring.
+    uint16_t received = 0;
+    fpAssert(queue.push(frames, 1) == 1);
+    fpAssert(!queue.peek(received));
+    fpAssert(queue.push(frames + 1, sizeof(frames) - 1) == 2 * size - 1);
+    fpAssert(queue.push(frames + 2 * size, size) == 0);
+    for (unsigned i = 0; i < 3; ++i) {
+        auto* frame = queue.peek(received);
+        fpAssert(frame && received == size && frame[2] == i);
+        fpAssert(queue.pop());
+        if (i == 0) fpAssert(queue.push(frames + 2 * size, size) == size);
+    }
+    fpAssert(queue.completed == 3 && queue.highWater == 2 && !queue.pop());
+
+    uint8_t large[fp::kMaxDaemonPacketSize]{};
+    large[0] = sizeof(large) & 0xff;
+    large[1] = sizeof(large) >> 8;
+    large[sizeof(large) - 1] = 42;
+    queue.push(large, 4);
+    queue.reset();
+    uint8_t invalid[] = {0xff, 0xff};
+    queue.push(invalid, sizeof(invalid));
+    fpAssert(queue.malformed == 1);
+    for (auto& byte : large) fpAssert(queue.push(&byte, 1) == 1);
+    auto* frame = queue.peek(received);
+    fpAssert(frame && received == sizeof(large) && !std::memcmp(frame, large, received));
+}
 
 // Runs the scenario suite over every available transport. The mock microbus is
 // always present; the real microbus is only linked in non-mock builds.
@@ -64,6 +101,7 @@ int main(int argc, char** argv) {
     }
 #endif
     if (argc != 1) return 2;
+    testDaemonRxQueue();
     testBasic();
     testFieldBoundaries();
 

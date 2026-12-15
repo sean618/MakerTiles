@@ -17,6 +17,7 @@
 #include "stm32Node.h"
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 #include "microbus/src/microbus.hpp"
 #include "FieldProtocol/fpCommon.hpp"
@@ -143,6 +144,44 @@ static inline void setMisoPinMode(bool highImpedance) {
     #endif
 }
 
+#ifdef ENABLE_BATTERY_MODULE
+bool protocolPendingTx() {
+    return node.txBuffered() != 0;
+}
+
+// Stop both producers before releasing DMA storage or resetting the session.
+void protocolSuspend() {
+    spiNode.spiStarted = false;
+    HAL_TIM_Base_Stop_IT(spiNode.htim);
+    setMisoPinMode(true);
+    // SPI1 is a slave. A master disappearing mid-frame can leave BSY
+    // asserted indefinitely. Reset it before aborting the two DMA channels.
+    __HAL_RCC_SPI1_FORCE_RESET();
+    __HAL_RCC_SPI1_RELEASE_RESET();
+    for (auto* dma : {spiNode.hspi->hdmarx, spiNode.hspi->hdmatx}) {
+        if (dma->State == HAL_DMA_STATE_BUSY && HAL_DMA_Abort(dma) != HAL_OK)
+            NVIC_SystemReset();
+    }
+    spiNode.hspi->State = HAL_SPI_STATE_READY;
+}
+
+void protocolResume() {
+    // A newly powered master must never receive a pre-shutdown response.
+    auto info = fpNode.board().boardInfo;
+    auto tables = fpNode.board().tables;
+    auto count = fpNode.board().numTables;
+    fpNode.~Node();
+    new (&fpNode) fp::Node{};
+    fpNode.init(microbusItf, info, tables, count);
+    node.reset();
+    spiNode.waitCycles = 10;
+    if (HAL_SPI_Init(spiNode.hspi) != HAL_OK || HAL_TIM_Base_Start_IT(spiNode.htim) != HAL_OK)
+        NVIC_SystemReset();
+    spiNode.spiStarted = true;
+}
+
+#endif
+
 void protocol_GPIO_EXTI_Rising_Callback() {
     if (spiNode.spiStarted == false) {
         return;
@@ -228,6 +267,7 @@ void protocol_GPIO_EXTI_Rising_Callback() {
 }
 
 void protocol_TIM_PeriodElapsedCallback() {
+    if (!spiNode.spiStarted) return;
     fpNode.processRxTx();
     node.updateTimeUs(200);
 }

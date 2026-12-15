@@ -86,3 +86,107 @@ def test_native_short_buffer_reports_error(native_bridge):
     native_bridge.lib.read_packet.return_value = -1
     with pytest.raises(BufferError):
         native_bridge.read()
+
+
+def test_sleeping_tile_keeps_identity_and_confirmed_value():
+    from makertiles import board, board_manager
+
+    manager = board_manager.BoardManager(Mock())
+    tile = board.Board(3, manager.logger)
+    tile.name = tile.custom_name = "sensor"
+    tile.unique_id, tile.num_fields, tile.full_name = 50, 1, "sensor_50"
+    field = board.Field(0)
+    field.name, field.size, field.span = "sample", 2, 1
+    field.type, field.streaming, field.data = fp.FIELD_DATA_TYPE_UINT, False, [0]
+    tile.fields[0] = field
+    manager.tiles[3] = tile
+    manager._create_ui_tiles([3])
+    sensor = manager.ui_tiles.sensor
+    tile.update_field_data_from_packet(0, 1, bytes([42, 0]))
+    field.data[0] = 99  # Optimistic local write, never confirmed by the device.
+
+    def discover(online, sleeping, epoch):
+        width = fp.MAX_NODES // 8
+        packet = bytearray(fp.RESP_DATA_START + 2 * width + fp.MAX_NODES)
+        packet[fp.RESP_COMMAND] = fp.Command.SENDING_CONNECTED_NODES.value
+        packet[fp.RESP_DATA_START] = online
+        packet[fp.RESP_DATA_START + width] = sleeping
+        packet[fp.RESP_DATA_START + 2 * width + 3] = epoch
+
+        def refresh(event):
+            manager.rx._process_rx_packet(packet)
+            event.set()
+        manager.send_get_connected_nodes_request = refresh
+        manager.update_connected_tiles()
+
+    discover(0, 0x10, 1)
+    assert sensor.sleeping and not sensor.online
+    assert sensor.cached("sample")[0] == 42
+    assert sensor.cached("sample")[1] >= 0
+    with pytest.raises(ConnectionError):
+        sensor.sample = 17
+    with pytest.raises(ConnectionError):
+        _ = sensor.sample
+    assert field.data == [99]
+
+    def info(node_id, event):
+        fresh = manager.tiles[node_id]
+        fresh.name, fresh.num_fields, fresh.unique_id = "sensor", 1, 50
+        event.set()
+    manager.send_get_tile_info_request = info
+    manager.send_get_field_info_request = Mock()
+    discover(0x10, 0, 2)
+    assert manager.ui_tiles.sensor is sensor
+    assert sensor.online and not sensor.sleeping
+    manager.send_get_field_info_request.assert_not_called()
+    discover(0, 0, 2)
+    assert not sensor.online and not sensor.sleeping
+    assert not hasattr(manager.ui_tiles, "sensor")
+    with pytest.raises(ConnectionError):
+        sensor.sample = 31
+
+
+def test_serial_read_drains_available_bytes_and_preserves_split_prefix():
+    # The protocol test environment runs without pyserial.
+    with patch.dict("sys.modules", {name: Mock() for name in ("serial", "serial.tools", "serial.tools.list_ports")}):
+        from makertiles.connection import Connection
+
+    frame = struct.pack("<H", fp.MASTER_DAEMON_HEADER_SIZE) + bytes(fp.MASTER_DAEMON_HEADER_SIZE - 2)
+    connection = Connection()
+    port = connection.port = Mock()
+    type(port).in_waiting = property(lambda _: next(waiting))
+    waiting = iter([0, len(frame), len(frame) - 1])
+    port.read.side_effect = [frame[:1], frame[1:] + frame[:1], frame[1:]]
+    assert connection.read() == [frame[2:]]
+    assert connection.read() == [frame[2:]]
+    assert [call.args[0] for call in port.read.call_args_list] == [1, len(frame), len(frame) - 1]
+
+
+def test_returned_credits_cannot_exceed_negotiated_window():
+    from makertiles.tx_manager import TxManager
+
+    tx = TxManager(Mock(), Mock())
+    tx.set_credits(10, 12)
+    tx._credits -= 2
+    tx.return_credits(0, 5)
+    tx.return_credits(0, 1)
+    assert tx._credits == 20
+
+
+def test_write_accepts_a_full_packet_of_byte_fields():
+    size = fp.MAX_PACKET_DATA_SIZE
+    request = fp.Request(1, fp.Command.SENDING_FIELDS, 0, size, bytes(size))
+    assert len(fp.request_to_packet(request)) == fp.MAX_PACKET_SIZE
+    request.data += b"x"
+    with pytest.raises(ValueError):
+        fp.request_to_packet(request)
+
+
+
+def test_rx_thread_stops_on_disconnect_but_not_timeout():
+    from makertiles.rx_manager import RxManager
+
+    connection = Mock()
+    connection.read.side_effect = [[], None]
+    RxManager(connection, Mock(), Mock(), Mock())._process_rx()
+    assert connection.read.call_count == 2

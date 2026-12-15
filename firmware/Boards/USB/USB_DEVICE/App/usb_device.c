@@ -64,6 +64,16 @@ USBD_HandleTypeDef hUsbDeviceFS;
 void MX_USB_DEVICE_Init(void)
 {
   /* USER CODE BEGIN USB_DEVICE_Init_PreTreatment */
+  // The fixed D+ pull-up stays powered across MCU resets. Signal a detach
+  // before starting USB so the host discards the previous device address.
+  GPIO_InitTypeDef dp = {0};
+  dp.Pin = GPIO_PIN_12;
+  dp.Mode = GPIO_MODE_OUTPUT_OD;
+  dp.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_WritePin(GPIOA, dp.Pin, GPIO_PIN_RESET);
+  HAL_GPIO_Init(GPIOA, &dp);
+  HAL_Delay(25);
+  HAL_GPIO_DeInit(GPIOA, dp.Pin);
 
   /* USER CODE END USB_DEVICE_Init_PreTreatment */
 

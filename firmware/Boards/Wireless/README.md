@@ -27,28 +27,22 @@ It exposes the tiles through FieldProtocol and hides the bridge itself.
 * `protocol/stm32/stm32Wireless.cpp` owns SPI1, DMA, PS and timer access.
   The PS interrupt handles wired slave slots. The foreground stops DMA
   before changing roles and owns local master slots and radio service.
-  Cube initialises the LSI and RTC. `stm32WirelessSleep.cpp` uses the HAL
-  wake-up timer and Stop 0. Keep RTC_TAMP disabled at startup. The sleep
-  driver enables it only while interrupts are masked around WFI, then
-  checks the wake flag and disarms the timer after restoring the clock.
-* `protocol/wireless` owns detection, radio deadlines and sleep policy.
+* `protocol/wireless` owns detection and radio deadlines.
   The system test uses these classes with the board's buffer limits from
   `Core/Inc/wirelessConfig.hpp`. Microbus handles ACKs and retries on
   both links. The radio's automatic ACK and retry features are disabled.
 
 ## Memory budget
 
-With Arm GCC 13.3.1, `-Os` and LTO the image uses 31,844 of 32,768 flash
-bytes, leaving 924 bytes. Both roles run from one image. The union saves RAM, but flash still
-contains master and node code for both the 190-byte SPI frame and 32-byte
-radio frame. Keep membership algorithms independent of peer table capacity.
-Use unsigned arithmetic for counts and indices to avoid linking a second
-software division routine on Cortex-M0+.
+With Arm GCC 13.3.1, `-Os` and LTO the binary uses 25,928 of 32,768
+bytes. Both roles run from one image and reuse the same RAM. The linked
+image uses 6,208 bytes of static RAM plus 512 bytes reserved for heap and
+1,024 bytes for stack. That leaves 448 bytes outside the reservations.
+Measure stack use with nested interrupts on hardware.
 
-Check `build/Wireless.bin` for flash size and `build/Wireless.map` for
-RAM. The current static allocation including alignment is 6,288 bytes.
-The linker reserves another 512 bytes for heap and 1,024 bytes for stack,
-leaving 368 bytes. Measure stack usage with nested interrupts on hardware.
+Cube configures SPI and DMA. SPI1 samples DMA completion and hardware CRC
+at the next PS edge. Keep the SPI1 and DMA transfer interrupts disabled.
+SPI2 uses bounded byte transfers with the STM32 LL functions.
 
 ## Wiring and startup
 
@@ -98,44 +92,20 @@ hot-plug behaviour have been verified.
    high-water use with interrupts active. Linker reservations alone cannot
    establish the maximum runtime stack.
 
-## Agent sleep
+## Idle traffic and power removal
 
-An agent exposes a FieldProtocol board named `wireless` with its own UID.
-Each agent uses one of the controller's 16 route entries, leaving 14 for
-ordinary remote tiles when two agents are connected. The USB-side wireless
-controller remains hidden.
+With no assigned agents, the controller listens for discovery requests.
+An unassigned agent retries with random backoff. A request opens a 500 ms
+discovery window. During normal communication the controller pauses after
+eight quiet slots, starting on a controller turn. It resumes at most 500
+slots later (500 ms on this board) to poll for agent data and maintain
+membership. Queued downlink traffic breaks the pause once the previous
+schedule has expired. Unsolicited tile events can wait for the next poll.
+Both radios stay in receive mode between transmissions.
 
-| Field | Access | Behaviour |
-| --- | --- | --- |
-| `sleep_seconds` | Read/write | Request one sleep interval, capped at 65,535 seconds |
-| `default_sleep_seconds` | Read/write | Fallback if the host fails to request sleep. Zero disables automatic sleep |
-| `awake_timeout_seconds` | Read/write | Maximum awake interval before fallback, initially 30 seconds, clamped to 1–3,600 |
-| `wake_count` | Read | Completed timed wakes since boot |
-
-For an already discovered Python board reference:
-
-```python
-wireless.awake_timeout_seconds = 30
-wireless.default_sleep_seconds = 600
-# Read sensors and send changes before the final write.
-wireless.sleep_seconds = 600
-```
-
-The awake timer starts on entry to agent mode, including connection time.
-Configure fallback early in the wake window. Settings survive timed sleep
-in RAM and clear at reset. Fallback is disabled at cold start. The board
-allows at least 100 ms for pending transfers, with a two-second limit.
-It releases the local bus, powers down the radio and enters STM32 Stop 0.
-The RTC wake timer uses the internal low-speed oscillator, so timing is
-approximate. Attached tiles remain powered and receive no sleep command.
-
-The controller continues scheduling until the last agent times out (about
-1.6 seconds), then listens without transmitting. Unjoined agents use
-randomised wake requests after radio silence. Use intervals longer than
-the link timeout. An awake interactive agent keeps scheduling active.
-Sleeping agents and their tiles currently disappear from discovery. Refresh
-discovery and reacquire board references by UID when they return. There is
-no host-side write queue or sleeping-board cache yet.
-
-Bench checks still needed include RTC recovery, RF silence after timeout,
-current at the battery and drift over repeated 60, 300 and 600 second cycles.
+The agent exports diagnostics. For power control, write the
+[Battery fields](../Battery/README.md). A power cut looks like a lost
+connection. USB removes the routes on timeout and discovers them again on
+return. Refresh discovery after a restart and identify boards by UID.
+A quick restart may need to wait for the previous session to expire.
+No sleep notice, reserved ID or cached command is required.

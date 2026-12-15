@@ -105,9 +105,7 @@ public:
         if (creditsInitialised) {
             // Mirror the Python daemon (tx_manager.return_credits): replenish the single
             // pool from returned tx credits only, capped at the initial maximum.
-            if (returnedTxCredits > 0 && numCredits <= maxCredits) {
-                numCredits += returnedTxCredits;
-            }
+            numCredits = std::min(maxCredits, numCredits + returnedTxCredits);
         }
         processTx();
     }

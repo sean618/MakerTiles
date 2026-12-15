@@ -36,31 +36,56 @@ void miso(bool connected) {
 
 void releasePins() {
     // Disabling SPI immediately on an external PS prevents a second clock
-    // source. Abort and reinitialise DMA later in foreground context.
+    // source. Stop and reinitialise DMA later in foreground context.
     if (driving)
         pinMode(hw->misoPort, hw->clockAndMosiPins, GPIO_MODE_INPUT, GPIO_NOPULL);
     __HAL_SPI_DISABLE(hw->spi);
     miso(false);
 }
 
+// SPI1 has fixed, single-shot halfword transfers. Sample completion at
+// the next PS instead of linking the asynchronous HAL SPI IRQ/abort paths.
+// Cube owns channel selection, direction, width, DMAMUX and SPI setup.
 bool received() {
-    return incoming && HAL_SPI_GetState(hw->spi) == HAL_SPI_STATE_READY &&
-           HAL_SPI_GetError(hw->spi) == HAL_SPI_ERROR_NONE;
+    auto* spi = hw->spi;
+    // Freeze even a truncated frame before handing the buffer to Microbus.
+    __HAL_DMA_DISABLE(spi->hdmarx);
+    __HAL_DMA_DISABLE(spi->hdmatx);
+    __DMB();
+    if (!incoming || __HAL_DMA_GET_COUNTER(spi->hdmarx)) return false;
+    // DMA consumes the data words and leaves the CRC word in the FIFO.
+    return (spi->Instance->SR & (SPI_SR_RXNE | SPI_SR_OVR | SPI_SR_CRCERR)) == SPI_SR_RXNE;
+}
+
+void stopDma() {
+    auto* spi = hw->spi;
+    __HAL_DMA_DISABLE(spi->hdmarx);
+    __HAL_DMA_DISABLE(spi->hdmatx);
+    __HAL_RCC_SPI1_FORCE_RESET();
+    __HAL_RCC_SPI1_RELEASE_RESET();
+    incoming = nullptr;
+}
+
+void armChannel(DMA_HandleTypeDef* dma, Packet* buffer) {
+    __HAL_DMA_CLEAR_FLAG(dma, __HAL_DMA_GET_GI_FLAG_INDEX(dma));
+    dma->Instance->CPAR = reinterpret_cast<uint32_t>(&hw->spi->Instance->DR);
+    dma->Instance->CMAR = reinterpret_cast<uint32_t>(buffer);
+    dma->Instance->CNDTR = kDmaBytes / sizeof(uint16_t);
+    __HAL_DMA_ENABLE(dma);
 }
 
 void startDma(Packet* tx, Packet* rx) {
-    auto* spi = hw->spi;
-    constexpr auto words = kDmaBytes / sizeof(uint16_t);
+    auto* spi = hw->spi->Instance;
+    const auto mode = spi->CR1 & ~SPI_CR1_SPE;
+    const auto format = spi->CR2 & ~(SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN);
+    stopDma(); // Also flushes stale FIFO words after a truncated transfer.
     incoming = rx;
-    __HAL_SPI_CLEAR_CRCERRFLAG(spi);
-    auto* in = reinterpret_cast<uint8_t*>(rx);
-    auto* out = reinterpret_cast<uint8_t*>(tx);
-    HAL_StatusTypeDef result = tx ? HAL_SPI_TransmitReceive_DMA(spi, out, in, words)
-                                  : HAL_SPI_Receive_DMA(spi, in, words);
-    if (result != HAL_OK) {
-        releasePins();
-        failed = true;
-    }
+    spi->CRCPR = hw->spi->Init.CRCPolynomial;
+    spi->CR1 = mode;
+    armChannel(hw->spi->hdmarx, rx);
+    if (tx) armChannel(hw->spi->hdmatx, tx);
+    spi->CR2 = format | SPI_CR2_RXDMAEN | (tx ? SPI_CR2_TXDMAEN : 0);
+    __HAL_SPI_ENABLE(hw->spi);
 }
 } // namespace
 
@@ -84,16 +109,10 @@ void suspend() {
     // Let an active master finish its last 384 us transfer before reset.
     if (driving) {
         const auto start = ticks();
-        while (HAL_SPI_GetState(spi) != HAL_SPI_STATE_READY && uint16_t(ticks() - start) < 500) {}
+        while (__HAL_SPI_GET_FLAG(spi, SPI_FLAG_BSY) && uint16_t(ticks() - start) < 500) {}
     }
     releasePins();
-    // The board reuses the DMA destination for the other role. Never
-    // construct it over an outstanding write, even on the recovery path.
-    if (HAL_SPI_GetState(spi) != HAL_SPI_STATE_READY &&
-        HAL_SPI_Abort(spi) != HAL_OK) NVIC_SystemReset();
-    __HAL_RCC_SPI1_FORCE_RESET();
-    __HAL_RCC_SPI1_RELEASE_RESET();
-    incoming = nullptr;
+    stopDma();
     driving = false;
     failed = false;
 }
@@ -117,12 +136,6 @@ void packetStart(uint16_t pin) {
     lastStart = ticks();
     if (board->role() == Role::Agent || failed) {
         releasePins();
-        return;
-    }
-    if (HAL_SPI_GetState(hw->spi) != HAL_SPI_STATE_READY ||
-        (HAL_SPI_GetError(hw->spi) & ~HAL_SPI_ERROR_CRC)) {
-        releasePins();
-        failed = true;
         return;
     }
     const bool ok = received();
@@ -175,7 +188,7 @@ void localSlot(Board& board, uint32_t nowUs) {
         miso(true);
         driving = true;
     }
-    if (HAL_SPI_GetState(hw->spi) != HAL_SPI_STATE_READY) {
+    if (__HAL_SPI_GET_FLAG(hw->spi, SPI_FLAG_BSY)) {
         if (nowUs - previousStart > 1000) failed = true;
         return;
     }

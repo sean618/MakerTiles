@@ -21,6 +21,8 @@ class BoardManager:
         self.tx = tx_manager.TxManager(self.connection, self.logger, max_requests)
         self.rx = rx_manager.RxManager(self.connection, self.logger, self.tx, self)
         self.connected_nodes = []
+        self.sleeping_nodes = set()
+        self.epochs = {}
         self.ui_tile_names =  {}
         self.ui_tiles = ui.UITiles(logger)
         # self.tx_timeout = 
@@ -28,11 +30,14 @@ class BoardManager:
 
     ########## Rx callbacks ##########
 
-    def update_connected_nodes_from_packet(self, connected_nodes):
+    def update_connected_nodes_from_packet(self, connected_nodes, sleeping=(), epochs=b""):
+        self.sleeping_nodes = set(sleeping)
+        self.epochs = dict(enumerate(epochs))
         self.connected_nodes = connected_nodes
 
     def update_tile_info_from_packet(self, src_node, data):
-        self.tiles[src_node].update_tile_info_from_packet(data)
+        if src_node in self.tiles:
+            self.tiles[src_node].update_tile_info_from_packet(data)
 
     def update_field_info_from_packet(self, src_node, field_index, data):
         if src_node in self.tiles:
@@ -49,7 +54,7 @@ class BoardManager:
         self.tx.send_request(field_protocol.MASTER_NODE_ID, field_protocol.Command.GET_MAX_BUFFER_CREDITS, 0, 0, response_event)
     
     def send_get_connected_nodes_request(self, response_event=None):
-        self.tx.send_request(field_protocol.MASTER_NODE_ID, field_protocol.Command.GET_CONNECTED_NODES, 0, 0, response_event)
+        self.tx.send_request(field_protocol.MASTER_NODE_ID, field_protocol.Command.GET_CONNECTED_NODES, 0, 1, response_event)
 
     def send_get_tile_info_request(self, dst_node: int, response_event=None):
         self.tx.send_request(dst_node, field_protocol.Command.GET_TILE_INFO, 0, 4, response_event)
@@ -70,7 +75,7 @@ class BoardManager:
         self.tiles[node_id] = board.Board(node_id, self.logger)
 
     def _remove_board(self, node_id):
-        # TODO: what to do about objects created in user space
+        self.tiles[node_id].online = False
         del self.tiles[node_id]
 
     def _create_ui_tiles(self, new_nodes):
@@ -105,18 +110,16 @@ class BoardManager:
                 setattr(self.ui_tiles, board.name, ui_board)
 
 
-    def _remove_ui_board(self, board):
-        # Note: not currently used
-        delattr(self.ui_tiles, board.full_name)
-        if board.name != board.custom_name:
-            delattr(self.ui_tiles, board.custom_name)
-        if isinstance(getattr(self.ui_tiles, board.name), list):
-            getattr(self.ui_tiles, board.name).remove(board)
-            if len(getattr(self.ui_tiles, board.name)) == 1:
-                setattr(self.ui_tiles, board.name, getattr(self.ui_tiles, board.name)[0])
+    def _remove_ui_board(self, tile):
+        tile.online = tile.sleeping = False
+        delattr(self.ui_tiles, tile.full_name)
+        group = getattr(self.ui_tiles, tile.name)
+        if isinstance(group, list):
+            group.remove(tile.ui_board)
+            if len(group) == 1:
+                setattr(self.ui_tiles, tile.name, group[0])
         else:
-            delattr(self.ui_tiles, board.name)
-
+            delattr(self.ui_tiles, tile.name)
 
     def _get_multi_tile_info(self, nodes):
         request_events = {}
@@ -160,29 +163,41 @@ class BoardManager:
 
     def update_connected_tiles(self):
         # Get a list of connected nodes from the master
-        prev_connected = set(self.connected_nodes[:])
         event = threading.Event()
         self.send_get_connected_nodes_request(event)
-        response_received = event.wait(1.0)
-        if not response_received:
+        if not event.wait(1.0):
             self.logger.error("Failed to get connected tiles")
             return
-        self.logger.info("Connected nodes: %s", self.connected_nodes)
-        connected = set(self.connected_nodes[:])
-        new_nodes = connected - prev_connected
-        disconnected_nodes = prev_connected - connected
 
-        # Remove any nodes that are no longer connected
-        for node_id in disconnected_nodes:
-            self._remove_ui_board(self.tiles[node_id])
-            self._remove_board(node_id)
-        
-        # Create tiles for new nodes
+        connected = set(self.connected_nodes)
+        # Preserve descriptors and confirmed samples while the USB master
+        # reserves this slot. Recheck identity after any binding change.
+        previous = {}
+        for node_id, tile in list(self.tiles.items()):
+            if node_id in self.sleeping_nodes:
+                tile.online, tile.sleeping = False, True
+            elif node_id not in connected or tile.sleeping or tile.epoch != self.epochs.get(node_id):
+                previous[tile.unique_id] = tile
+                self._remove_board(node_id)
+
+        new_nodes = connected - self.tiles.keys()
         for node_id in new_nodes:
             self._create_board(node_id)
-
-        # Get board info for any new nodes
         new_nodes = self._get_multi_tile_info(new_nodes)
+        for node_id in list(new_nodes):
+            fresh = self.tiles[node_id]
+            old = previous.get(fresh.unique_id)
+            if old and old.num_fields == fresh.num_fields and old.name == fresh.name:
+                previous.pop(fresh.unique_id)
+                old.id = node_id
+                old.custom_name = fresh.custom_name
+                old.sleeping, old.online = False, True
+                self.tiles[node_id] = old
+                new_nodes.remove(node_id)
+            self.tiles[node_id].epoch = self.epochs.get(node_id)
+        for tile in previous.values():
+            self._remove_ui_board(tile)
+
         self._get_multi_board_field_info(new_nodes)
         try:
             self._get_multi_board_field_data(new_nodes)
@@ -216,6 +231,8 @@ class BoardManager:
     #     return self.tiles[dst_node].read_stream(field_index)
 
     def get_fields(self, dst_node, field_index, num_fields, wait_time=0.0):
+        if not self.tiles[dst_node].online:
+            raise ConnectionError("Board is offline")
         # try:
         self.logger.info(f"get_fields dst_node:{dst_node}, field_index:{field_index}, num_fields:{num_fields}")
         response_event = None
@@ -232,8 +249,10 @@ class BoardManager:
         #     self.logger.exception("An error occurred {e}")
     
     def set_fields(self, dst_node, field_index, num_fields, wait_time=0.0):
+        if not self.tiles[dst_node].online:
+            raise ConnectionError("Board is offline")
         # try:
-        self.logger.info(f"set_fields dst_node:{dst_node}, field_index:{field_index}, num_fields:{num_fields}")
+        self.logger.debug("set_fields dst_node:%s, field_index:%s, num_fields:%s", dst_node, field_index, num_fields)
         response_events = []
         packets = self.tiles[dst_node].convert_field_data_to_packets(field_index, num_fields)
         for packet_start_field, packet_num_fields, packet in packets:

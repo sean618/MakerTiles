@@ -3,6 +3,10 @@
 #ifdef ENABLE_BATTERY_MODULE
 
 #include "FieldProtocol/fpCommon.hpp"
+#include "stm32/stm32Battery.h"
+#include "batteryPowerFields.hpp"
+
+extern battery::PowerFields batteryPowerFields;
 
 extern const fp::FieldTable batteryFieldTable;
 
@@ -11,9 +15,7 @@ void initialiseBattery(
         uint16_t standbyPin,
         GPIO_TypeDef * chargeGpio,
         uint16_t chargePin,
-        GPIO_TypeDef * enable5vGpio,
-        uint16_t enable5vPin,
-        ADC_HandleTypeDef *adc);
+        const battery::Hardware& hardware);
 void loopBattery(uint32_t ticks);
 
 #endif

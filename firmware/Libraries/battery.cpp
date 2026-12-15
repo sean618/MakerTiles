@@ -15,15 +15,7 @@ typedef struct {
     GPIO_TypeDef * chargingGpio;
     uint16_t chargingPin;
 
-    // GPIO_TypeDef * voltageGpio;
-    // uint16_t voltagePin;
-    // GPIO_TypeDef * currentGpio;
-    // uint16_t currentPin;
-
-    GPIO_TypeDef * enable5vGpio;
-    uint16_t enable5vPin;
-
-    ADC_HandleTypeDef *adc;
+    const battery::Hardware* hardware;
 
     bool standby;
     bool charging;
@@ -35,6 +27,8 @@ typedef struct {
 sBatteryBoardDriver batteryDrv = {0};
 
 
+static battery::Power power;
+battery::PowerFields batteryPowerFields{power};
 const fp::FieldEntry batteryFields[] = {
     {&batteryDrv.standby,       "charged",       1, fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable, NULL, NULL, NULL},
     {&batteryDrv.charging,      "charging",      1, fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable, NULL, NULL, NULL},
@@ -52,19 +46,14 @@ void initialiseBattery(
         uint16_t standbyPin,
         GPIO_TypeDef * chargingGpio,
         uint16_t chargingPin,
-        GPIO_TypeDef * enable5vGpio,
-        uint16_t enable5vPin,
-        ADC_HandleTypeDef *adc) {
+        const battery::Hardware& hardware) {
     batteryDrv.standbyGpio = standbyGpio;
     batteryDrv.standbyPin = standbyPin;
     batteryDrv.chargingGpio = chargingGpio;
     batteryDrv.chargingPin = chargingPin;
-    batteryDrv.enable5vGpio = enable5vGpio;
-    batteryDrv.enable5vPin = enable5vPin;
-    batteryDrv.adc = adc;
-    HAL_GPIO_WritePin(batteryDrv.enable5vGpio, batteryDrv.enable5vPin, GPIO_PIN_SET);
-
-    HAL_ADCEx_Calibration_Start(adc);
+    batteryDrv.hardware = &hardware;
+    battery::initPower(power, hardware);
+    HAL_ADCEx_Calibration_Start(hardware.adc);
 }
 
 uint32_t adcVal[2];
@@ -81,34 +70,17 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc) {
 
 void loopBattery(uint32_t ticks) {
     static uint32_t nextTicks = 0;
+    const auto& hw = *batteryDrv.hardware;
+    if (battery::servicePower(power, hw, ticks)) {
+        nextTicks = HAL_GetTick();
+        return;
+    }
     batteryDrv.charging = (HAL_GPIO_ReadPin(batteryDrv.chargingGpio, batteryDrv.chargingPin) == GPIO_PIN_RESET);
     batteryDrv.standby = (HAL_GPIO_ReadPin(batteryDrv.standbyGpio, batteryDrv.standbyPin) == GPIO_PIN_RESET);
 
-    if (ticks > nextTicks) {
-        
-        // while (HAL_ADC_GetState(batteryDrv.adc) & HAL_ADC_STATE_BUSY_REG) {}
-        // __HAL_ADC_CLEAR_FLAG(batteryDrv.adc, ADC_FLAG_OVR);
-
+    if (int32_t(ticks - nextTicks) >= 0) {
         nextTicks = ticks + 40;
-
-        volatile HAL_StatusTypeDef result = HAL_ADC_Start_DMA(batteryDrv.adc, adcVal, 2);
-        myAssert(HAL_OK == result, "");
-
-        // myAssert(HAL_OK == HAL_ADC_Start(batteryDrv.adc), "");
-        // for (uint32_t i=0; i<2; i++) {
-        // 	volatile HAL_StatusTypeDef result = HAL_ADC_PollForConversion(batteryDrv.adc, 20);
-        //     myAssert(HAL_OK == result, "");
-        //     adcVal[i] = HAL_ADC_GetValue(batteryDrv.adc);
-        //     if (result == HAL_OK) {
-        //     	if (i == 0) {
-        //     		batteryDrv.currentma = (3300 * adcVal[0]) / (4095);
-        //     	} else {
-        //     		batteryDrv.voltagemv = (2 * 3300 * adcVal[1]) / (4095);
-        //     		sbCount++;
-        //     	}
-        //     }
-        // }
-        // myAssert(HAL_OK == HAL_ADC_Stop(batteryDrv.adc), "");
+        myAssert(HAL_ADC_Start_DMA(hw.adc, adcVal, 2) == HAL_OK, "Battery ADC");
 
         uint32_t charge[] = {
             4200, 100,

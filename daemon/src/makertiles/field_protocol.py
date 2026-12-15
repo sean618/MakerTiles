@@ -195,7 +195,8 @@ def request_to_packet(request) -> bytes:
     packet[REQ_NUM_FIELDS] = request.num_fields.to_bytes(2, byteorder='little')
     packet[REQ_FIELD_INDEX] = request.field_index.to_bytes(2, byteorder='little')
     if request.data is not None:
-        assert len(request.data) < MAX_PACKET_DATA_SIZE
+        if len(request.data) > MAX_PACKET_DATA_SIZE:
+            raise ValueError("Request exceeds maximum packet data size")
         packet = packet + request.data
     return packet
 

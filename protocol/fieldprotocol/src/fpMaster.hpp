@@ -29,7 +29,9 @@ public:
     void init(FpInterface& daemonItf, FpInterface& microbusItf, BoardInfo& boardInfo, 
               const FieldTable* const* tables, uint8_t numTables,
               ConnectedNodesFn getConnectedNodes, NumTxInUsbBufferFn getNumTx,
-              uint32_t maxRx, uint32_t maxTx) {
+              uint32_t maxRx, uint32_t maxTx,
+              void (*topology)(uint8_t*) = nullptr) {
+        topology_ = topology;
 
         daemonItf_ = &daemonItf;
         microbusItf_ = &microbusItf;
@@ -263,6 +265,13 @@ private:
         txPacket.p->bp.requestId = requestId;
         std::memcpy(&txPacket.p->bp.data[0], connectedNodesBitfield, kMaxNumNodes / 8);
         txPacket.dataSize += kMaxNumNodes / 8;
+        // New clients opt into a sleeping mask and a byte per slot that
+        // changes on rebinding. Legacy clients still receive just the mask.
+        if (masterResponseState_.numFields == 1 && topology_) {
+            static_assert(2 * (kMaxNumNodes / 8) + kMaxNumNodes <= kMaxFpPacketDataSize);
+            topology_(&txPacket.p->bp.data[kMaxNumNodes / 8]);
+            txPacket.dataSize += kMaxNumNodes / 8 + kMaxNumNodes;
+        }
         if (txPacket.dataSize >= kMaxFpPacketDataSize) {
             fpAssert(false ,"");
             txPacket.dataSize = kMaxFpPacketDataSize;
@@ -273,6 +282,7 @@ private:
     FpProcessor processor_;
     FpInterface* daemonItf_ = nullptr;
     FpInterface* microbusItf_ = nullptr;
+    void (*topology_)(uint8_t*) = nullptr;
     ConnectedNodesFn getConnectedNodesBitField_;
     NumTxInUsbBufferFn getNumTxInUsbBuffer_;
     uint32_t maxRxCredits_ = 0;

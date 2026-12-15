@@ -4,13 +4,10 @@
 
 extern SPI_HandleTypeDef hspi1, hspi2;
 extern TIM_HandleTypeDef htim3;
-extern RTC_HandleTypeDef hrtc;
-extern "C" void SystemClock_Config();
-
 // Wireless v0.5. SPI1 is shared with the local tiles, SPI2 is dedicated to U4.
 static const WirelessBusConfig bus = {
-    &hspi1, &htim3, &hrtc, GPIOA, GPIO_PIN_1, GPIOA, GPIO_PIN_6,
-    GPIO_PIN_5 | GPIO_PIN_7, SystemClock_Config
+    &hspi1, &htim3, GPIOA, GPIO_PIN_1, GPIOA, GPIO_PIN_6,
+    GPIO_PIN_5 | GPIO_PIN_7
 };
 static const Nrf24Config radio = {
     &hspi2,

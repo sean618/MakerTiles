@@ -188,7 +188,7 @@ public:
     uint8_t bufferedCount(NodeId dstNodeId) noexcept {
         return tx_.bufferedCount(dstNodeId);
     }
-    uint8_t totalBuffered() noexcept {
+    uint8_t totalBuffered() const noexcept {
         return tx_.totalBuffered();
     }
     int numStored() const noexcept { return tx_.numStored(); }

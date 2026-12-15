@@ -17,7 +17,7 @@
 #include <cstring>
 
 #include "stm32f1xx_hal.h"
-#include "usbd_cdc_if.h"
+#include "stm32/stm32F1Usb.hpp"
 
 #include "FieldProtocol/fpCommon.hpp"
 #include "FieldProtocol/fpMaster.hpp"
@@ -34,178 +34,9 @@
 extern SPI_HandleTypeDef hspi1;
 extern TIM_HandleTypeDef htim1;
 extern TIM_HandleTypeDef htim2;
-extern USBD_HandleTypeDef hUsbDeviceFS;
 
-// The daemon packet is the largest thing on the USB link.
-static constexpr uint16_t kMaxDaemonPacketSize = fp::kMaxDaemonPacketSize;
+DaemonUsbInterface daemonItf;
 
-// ==================================== //
-// Buffer functions - TODO: put somewhere common
-
-struct PacketBuffer {
-    uint16_t start;
-    uint16_t end;
-    uint16_t size;
-    uint8_t* data;
-    uint32_t maxLen;
-};
-
-static uint8_t usbTxBufferPackets[MAX_USB_TX_PACKETS * kMaxDaemonPacketSize] = {0};
-static uint8_t usbRxBufferPackets[MAX_USB_RX_PACKETS * kMaxDaemonPacketSize] = {0};
-static uint16_t usbTxPacketSizes[MAX_USB_TX_PACKETS] = {0};
-static uint16_t usbRxPacketSizes[MAX_USB_RX_PACKETS] = {0};
-
-static PacketBuffer usbTxBuffer = {0, 0, MAX_USB_TX_PACKETS, usbTxBufferPackets, 0};
-static PacketBuffer usbRxBuffer = {0, 0, MAX_USB_RX_PACKETS, usbRxBufferPackets, 0};
-
-static uint64_t usbRxFullCount = 0;
-static uint32_t sbmaxUsbRxLevel = 0;
-uint64_t numUsbRxPackets = 0;
-uint64_t numUsbFpRxPackets = 0;
-
-static bool usbTxAllocated = false;
-
-static uint8_t* usbTxBufferAllocateTxPacket() {
-    myAssert(usbTxAllocated == false, "");
-    if (fp::circularBufferFull(usbTxBuffer.start, usbTxBuffer.end, usbTxBuffer.size)) {
-        return nullptr;
-    }
-    usbTxAllocated = true;
-    return &usbTxBuffer.data[kMaxDaemonPacketSize * usbTxBuffer.end];
-}
-
-static void usbTxSubmitAllocatedTxPacket(uint16_t packetSize) {
-    usbTxPacketSizes[usbTxBuffer.end] = packetSize;
-    usbTxBuffer.end = fp::incrAndWrap(usbTxBuffer.end, 1, usbTxBuffer.size);
-    usbTxAllocated = false;
-}
-
-static uint8_t* usbPeekRxPacket(uint16_t& numBytes, uint8_t& srcNodeId) {
-    if (fp::circularBufferEmpty(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size)) {
-        return nullptr;
-    }
-    numBytes = usbRxPacketSizes[usbRxBuffer.start];
-    srcNodeId = 0;
-    return &usbRxBuffer.data[kMaxDaemonPacketSize * usbRxBuffer.start];
-}
-
-static bool usbPopRxPacket() {
-    myAssert(!fp::circularBufferEmpty(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size), "");
-    usbRxBuffer.start = fp::incrAndWrap(usbRxBuffer.start, 1, usbRxBuffer.size);
-    return true;
-}
-
-// ==================================== //
-// USB rx reassembly
-
-static bool usbTransmissionInProgress() {
-    USBD_CDC_HandleTypeDef* hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData;
-    return hcdc->TxState != 0;
-}
-
-static uint32_t usbRxCurrentPacketBytesProcessed = 0;  // Length processed so far
-static uint32_t usbRxCurrentPacketSize = 0;
-uint8_t callDepth = 0;
-
-// USB packets are 64 bytes - so we need to reassemble them into larger FP packets.
-// Also it seems like the FP packets are sometimes combined together in a single USB
-// packet so we need to separate them.
-extern "C" void usbRxCallback(uint8_t* Buf, uint32_t* Len) {
-    uint32_t tmplen = fp::circularBufferLength(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size);
-    if (tmplen > sbmaxUsbRxLevel) {
-        sbmaxUsbRxLevel = tmplen;
-    }
-    numUsbRxPackets++;
-    // Check if buffer is full
-    if (fp::circularBufferFull(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size)) {
-        myAssert(0, "");
-        usbRxFullCount++;
-        return;
-    }
-
-    uint32_t numBytesRemaining = *Len;
-
-    while (numBytesRemaining) {
-        uint8_t* remainingBytes = &Buf[*Len - numBytesRemaining];
-
-        // New FP packet
-        if (usbRxCurrentPacketSize == 0) {
-            usbRxCurrentPacketBytesProcessed = 0;
-            fp::RawDaemonFieldPacket* packet = (fp::RawDaemonFieldPacket*)remainingBytes;
-            // Discard the packet if the header size is bigger than the max.
-            if (packet->packetSize > kMaxDaemonPacketSize || packet->packetSize == 0) {
-                myAssert(0, "");
-                return;
-            }
-            usbRxCurrentPacketSize = packet->packetSize;
-            usbRxPacketSizes[usbRxBuffer.end] = usbRxCurrentPacketSize;
-        }
-
-        // If the remaining bytes fit into the current packet
-        if (usbRxCurrentPacketBytesProcessed + numBytesRemaining <= usbRxCurrentPacketSize) {
-            memcpy(&usbRxBuffer.data[usbRxBuffer.end * kMaxDaemonPacketSize + usbRxCurrentPacketBytesProcessed],
-                   remainingBytes, numBytesRemaining);
-            usbRxCurrentPacketBytesProcessed += numBytesRemaining;
-            numBytesRemaining = 0;
-            // If finished packet
-            if (usbRxCurrentPacketBytesProcessed == usbRxCurrentPacketSize) {
-                usbRxBuffer.end = fp::incrAndWrap(usbRxBuffer.end, 1, usbRxBuffer.size);
-                usbRxBuffer.maxLen = MAX(usbRxBuffer.maxLen,
-                                         fp::circularBufferLength(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size));
-                usbRxCurrentPacketSize = 0;
-                numUsbFpRxPackets++;
-            }
-        } else {
-            // If remaining bytes overflow the packet then fill the current packet and prepare the next.
-            uint32_t numRemainingPacketBytes = usbRxCurrentPacketSize - usbRxCurrentPacketBytesProcessed;
-            memcpy(&usbRxBuffer.data[usbRxBuffer.end * kMaxDaemonPacketSize + usbRxCurrentPacketBytesProcessed],
-                   remainingBytes, numRemainingPacketBytes);
-            usbRxBuffer.end = fp::incrAndWrap(usbRxBuffer.end, 1, usbRxBuffer.size);
-            usbRxBuffer.maxLen = MAX(usbRxBuffer.maxLen,
-                                     fp::circularBufferLength(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size));
-            usbRxCurrentPacketSize = 0;
-            numBytesRemaining -= numRemainingPacketBytes;
-            numUsbFpRxPackets++;
-        }
-    }
-}
-
-static void processUsbTx() {
-    if (fp::circularBufferEmpty(usbTxBuffer.start, usbTxBuffer.end, usbTxBuffer.size)) {
-        return;
-    }
-    if (usbTransmissionInProgress()) {
-        return;
-    }
-    myAssert(CDC_Transmit_FS(&usbTxBuffer.data[usbTxBuffer.start * kMaxDaemonPacketSize],
-                             usbTxPacketSizes[usbTxBuffer.start]) == USBD_OK, "");
-    usbTxBuffer.start = fp::incrAndWrap(usbTxBuffer.start, 1, usbTxBuffer.size);
-}
-
-static uint32_t getNumTxInUsbBuffer() {
-    return fp::circularBufferLength(usbTxBuffer.start, usbTxBuffer.end, usbTxBuffer.size);
-}
-
-// ==================================== //
-// Daemon (USB) interface
-
-class DaemonUsbInterface : public fp::FpInterface {
-public:
-    DaemonUsbInterface() {
-        isDaemon = false;
-        daemonMasterLink = true;
-    }
-    uint8_t* allocateTxPacket() override { return usbTxBufferAllocateTxPacket(); }
-    void submitTxPacket(uint8_t /*dstNodeId*/, uint16_t packetSize) override {
-        usbTxSubmitAllocatedTxPacket(packetSize);
-    }
-    uint8_t* peekRxPacket(uint16_t& numBytes, uint8_t& srcNodeId) override {
-        return usbPeekRxPacket(numBytes, srcNodeId);
-    }
-    bool popRxPacket() override { return usbPopRxPacket(); }
-};
-
-// ==================================== //
 // Microbus (SPI) interface
 
 static microbus::wireless::Network<kHwMasterRxPacketEntries, MICROBUS_TX_ENTRIES> network;
@@ -224,7 +55,6 @@ public:
     uint8_t getNodeId() const override { return fp::kMasterNodeId; }
 };
 
-static DaemonUsbInterface daemonItf;
 static MicrobusInterface microbusItf;
 static fp::Master fpMaster;
 
@@ -242,15 +72,15 @@ static uint32_t testBuffer[45 + 8] = {0};
 static uint8_t* getCreditsInUse(fp::FieldEntry* /*field*/, fp::FieldIndex /*fieldOffset*/,
                                 fp::FieldIndex /*numFields*/) {
     static uint32_t tmpCreditsInUse;
-    tmpCreditsInUse = fp::circularBufferLength(usbRxBuffer.start, usbRxBuffer.end, usbRxBuffer.size)
+    tmpCreditsInUse = daemonItf.rxCount()
                       + master.txBufferedFor(fp::kMasterNodeId);
     return reinterpret_cast<uint8_t*>(&tmpCreditsInUse);
 }
 
 fp::FieldEntry usbFields[] = {
     // ptr            ,                    name             span   type                       size    flags                                              setFn  getFn  units
-    {  &usbRxFullCount,                    "usb_rx_full",       1, fp::FieldDataType::Uint,      8, fp::FieldFlags::Gettable | fp::FieldFlags::Settable, nullptr, nullptr, ""},
-    {  &usbRxBuffer.maxLen,                "max_rx_level",      1, fp::FieldDataType::Uint,      4, fp::FieldFlags::Gettable | fp::FieldFlags::Settable, nullptr, nullptr, ""},
+    {  &daemonItf.dropped,                    "usb_rx_full",       1, fp::FieldDataType::Uint,      8, fp::FieldFlags::Gettable | fp::FieldFlags::Settable, nullptr, nullptr, ""},
+    {  &daemonItf.highWater(),                "max_rx_level",      1, fp::FieldDataType::Uint,      4, fp::FieldFlags::Gettable | fp::FieldFlags::Settable, nullptr, nullptr, ""},
     {  &spiMaster.numSpiResets,            "numSpiResets",      1, fp::FieldDataType::Uint,      4, fp::FieldFlags::Gettable | fp::FieldFlags::Settable, nullptr, nullptr, ""},
     {  &testBuffer,                        "test_buffer",      45, fp::FieldDataType::Uint,      4, fp::FieldFlags::Gettable | fp::FieldFlags::Settable, nullptr, nullptr, ""},
     {  nullptr,                            "credits_in_use",    1, fp::FieldDataType::Uint,      4, fp::FieldFlags::Gettable,                            nullptr, getCreditsInUse, ""},
@@ -261,9 +91,17 @@ fp::FieldTable usbFieldTable = {
     sizeof(usbFields) / sizeof(fp::FieldEntry),
 };
 
+fp::FieldEntry transportFields[] = {
+    {&daemonItf.pauses, "usb_rx_pauses", 1, fp::FieldDataType::Uint, 4, fp::FieldFlags::Gettable},
+    {&daemonItf.completed(), "usb_rx_packets", 1, fp::FieldDataType::Uint, 4, fp::FieldFlags::Gettable},
+    {&daemonItf.malformed(), "usb_rx_malformed", 1, fp::FieldDataType::Uint, 4, fp::FieldFlags::Gettable},
+};
+const fp::FieldTable transportTable{transportFields, sizeof(transportFields) / sizeof(transportFields[0])};
+
 const fp::FieldTable* fieldTables[] = {
     &usbFieldTable,
     &assertFieldTable,
+    &transportTable,
 };
 
 static fp::BoardInfo boardInfo = {
@@ -291,12 +129,13 @@ extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim) {
         }
 
         master.updateTimeUs(200);
+        network.updateTimeMs(HAL_GetTick());
         // Can't write to totalTxPacketsFreed as it is accessed by a higher priority thread.
         uint64_t numTxPacketsFreed = totalTxPacketsFreed - txCreditsSent;
         myAssert(numTxPacketsFreed < 0xFFFFFFFF, "");
         fpMaster.processAllRx(network.applicationCredits(static_cast<uint8_t>(numTxPacketsFreed)));
         txCreditsSent += numTxPacketsFreed;
-        processUsbTx();
+        daemonItf.service();
         timerCallback();
     }
 }
@@ -312,8 +151,9 @@ extern "C" void boardInit() {
     // bridges the daemon (USB) and microbus (SPI) links.
     fpMaster.init(daemonItf, microbusItf, boardInfo, fieldTables,
                   sizeof(fieldTables) / sizeof(fp::FieldTable*),
-                  getConnectedNodesBitField, getNumTxInUsbBuffer,
-                  MAX_USB_RX_PACKETS, MAX_MICROBUS_TX_PACKETS);
+                  getConnectedNodesBitField, [] { return daemonItf.txCount(); },
+                  MAX_USB_RX_PACKETS, MAX_MICROBUS_TX_PACKETS,
+                  [](uint8_t* data) { network.topology(data); });
 
     // TODO: should we be doing this here?
     myAssert(HAL_TIM_Base_Start(&htim1) == HAL_OK, "");

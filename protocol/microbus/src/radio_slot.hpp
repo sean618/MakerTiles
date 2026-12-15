@@ -51,15 +51,43 @@ struct ControllerSlot {
     bool passive = false;
     uint32_t discoveryUs = 0;
     bool listening = false;
+    // Only the wireless board enables passive operation. Pause on a master
+    // turn so the first frame after silence always carries a fresh schedule.
+    uint16_t quiet = 0, pause = 0;
+    static constexpr unsigned quietSlots = 8, pauseSlots = 500;
+    static_assert(2 * pauseSlots * F::slotUs < nodeTimeout(F::slotUs));
+    void activity() { quiet = pause = 0; }
     template <int N, int T, unsigned Slots>
     bool begin(Master<N, F, T, Slots>& master, Payload& bytes) {
         listening = passive && !discoveryUs && !master.numActiveNodes();
-        if (listening) return false;
+        if (listening) {
+            activity();
+            return false;
+        }
         discoveryUs = discoveryUs > F::slotUs ? discoveryUs - F::slotUs : 0;
         master.updateTimeUs(F::slotUs);
+        if (passive) {
+            // Let the last advertised schedule expire before restarting.
+            // Downlink work then interrupts the idle wait immediately.
+            if (discoveryUs || (master.hasPendingTx() && pauseSlots - pause > F::slots + 1))
+                activity();
+            if (pause) {
+                --pause;
+                listening = true;
+                return false;
+            }
+            if (quiet >= quietSlots && master.currentTxNode == kMasterNode) {
+                quiet = 0;
+                pause = pauseSlots - 1;
+                listening = true;
+                return false;
+            }
+            ++quiet;
+        }
         if (master.currentTxNode != kMasterNode) return false;
         F* tx = nullptr;
         master.halfDuplexTransmit(&tx);
+        if (packetType(tx) != PacketType::MasterEmpty) activity();
         encode(bytes, *tx);
         return true;
     }
@@ -75,6 +103,7 @@ struct ControllerSlot {
             (packetType(p) == PacketType::NewNodeRequest
                 ? master.currentTxNode == kUnallocatedNode
                 : master.currentTxNode == p->node.srcNodeId);
+        if (ok && packetType(p) != PacketType::NodeEmpty) activity();
         master.halfDuplexReceive(!ok);
     }
 };
@@ -85,13 +114,15 @@ class AgentSlot {
     uint8_t remaining_ = 0;
     uint64_t uid_ = 0;
     uint32_t quietUs_ = 0, delayUs_ = 0, random_ = 0;
+    uint8_t exponent_ = 0;
     void backoff() {
         random_ = random_ * 1664525u + 1013904223u;
-        delayUs_ = 100000u + (random_ >> 16);
+        delayUs_ = (100000u + (random_ >> 16)) << exponent_;
+        if (exponent_ < 4) ++exponent_;
         quietUs_ = 0;
     }
 public:
-    void enableWake(uint64_t uid) {
+    void enableDiscovery(uint64_t uid) {
         uid_ = uid;
         random_ = uint32_t(uid) ^ uint32_t(uid >> 32);
         backoff();
@@ -135,6 +166,7 @@ public:
         const bool ok = decode(*p, bytes, true);
         if (ok) {
             quietUs_ = 0;
+            exponent_ = 0;
             next_ = boundaryUs + F::slotUs;
             // The first slot after reception was decided by an older
             // schedule. After loss of sync, listen through that slot.

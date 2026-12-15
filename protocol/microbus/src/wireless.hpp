@@ -60,6 +60,8 @@ struct Change {
     uint64_t uid; // zero withdraws a route
     uint32_t generation;
 
+    // USB compatibility with older controllers that reserve sleeping routes.
+    static constexpr uint32_t sleeping = 0x80000000u;
     static constexpr uint16_t length = 13;
     static Change read(const uint8_t* data) {
         auto entry = readNewNodeEntry(data);
@@ -141,9 +143,6 @@ public:
         radio.init(uid);
     }
 
-    bool drained() const {
-        return !up_.size && !down_.size && !radio.txBuffered();
-    }
     template <typename Endpoint = void>
     void service(Endpoint* endpoint = nullptr) {
         if (session_ != radio.session) {
@@ -251,7 +250,9 @@ class Controller {
         }
         for (auto& p : peers_) {
             if (p.id && members.peers[p.id].generation != p.generation) {
-                for (auto& r : routes_) if (r.agent == p.id) withdraw(r);
+                for (auto& r : routes_) if (r.agent == p.id) {
+                    withdraw(r);
+                }
                 p = {};
             }
         }
@@ -287,8 +288,10 @@ class Controller {
         auto* peer = find(p.node.srcNodeId);
         if (!peer) return true;
         auto id = p.node.srcWirelessNodeId;
-        if (id == control && dataSize(&p) == Change::length)
+        if (id == control && dataSize(&p) == Change::length) {
+            if (peer->up.complete()) return false;
             return update(*peer, Change::read(p.node.data));
+        }
         if (!valid(wired.nodeId) || !lookup(peer->id, id)) return true;
         if (peer->up.complete()) return false;
         peer->up.append(id, p.node.data, dataSize(&p));
@@ -302,7 +305,8 @@ class Controller {
         } else if (valid(id) && id < routes_.size() && routes_[id].binding.ready) {
             auto& r = routes_[id];
             auto* peer = find(r.agent);
-            if (!peer || peer->down.full()) return false;
+            if (!peer) return true;
+            if (peer->down.full()) return false;
             Message m;
             m.route = r.local;
             m.size = dataSize(&p);
@@ -324,6 +328,9 @@ public:
         wired.init(uid);
         radio.init(F::slots, &members, MaxAgents);
     }
+    bool beginRadio(Payload& out) {
+        return slot.begin(radio, out);
+    }
     void service() {
         reconcile();
         if (auto* p = radio.peekRxPacket()) {
@@ -331,8 +338,10 @@ public:
             else radio.deferRxData();
         }
         if (valid(wired.nodeId)) {
-            for (NodeId i = 1; i < routes_.size(); ++i)
-                routes_[i].binding.publish(wired, i, routes_[i].uid);
+            for (NodeId i = 1; i < routes_.size(); ++i) {
+                auto& r = routes_[i];
+                r.binding.publish(wired, i, r.uid);
+            }
             if (auto* p = wired.peekRxPacket()) {
                 if (receiveWired(*p)) wired.popRxData();
                 else wired.deferRxData();
@@ -370,6 +379,11 @@ class Network {
     NodeId controller_ = 0;
     uint32_t revision_ = 0;
     uint16_t managementCredits_ = 0;
+    uint32_t nowMs_ = 0, lastSweep_ = 0;
+    std::array<uint8_t, kMaxNodes> epochs_{};
+    // Sleeping routes reserve only the logical ID. Their physical address
+    // may immediately be reused. generation then holds a wake deadline.
+    static bool asleep(const Route& r) { return r.remote == control; }
     NodeId lookup(NodeId physical, NodeId remote) const {
         for (NodeId i = 1; i < kMaxNodes; ++i)
             if (routes_[i].physical == physical && routes_[i].remote == remote) return i;
@@ -380,7 +394,7 @@ class Network {
         revision_ = members.revision;
         controller_ = 0;
         for (auto& r : routes_) {
-            if (r.uid && members.peers[r.physical].generation != r.generation) r = {};
+            if (r.uid && !asleep(r) && members.peers[r.physical].generation != r.generation) r = {};
         }
         for (NodeId id = 1; id < kMaxNodes; ++id) {
             auto p = members.peers[id];
@@ -389,7 +403,10 @@ class Network {
                 controller_ = id;
             } else if (!lookup(id, 0)) {
                 auto slot = routes_[id].uid ? lookup(0, 0) : id;
-                if (slot) routes_[slot] = {p.uid, id, 0, p.generation};
+                if (slot) {
+                    routes_[slot] = {p.uid, id, 0, p.generation};
+                    ++epochs_[slot];
+                }
             }
         }
     }
@@ -401,15 +418,32 @@ public:
         controllerUid_ = controllerUid;
         wired.init(wiredSlots, &members);
     }
+    void updateTimeMs(uint32_t now) {
+        nowMs_ = now;
+        if (now - lastSweep_ < 1000) return;
+        lastSweep_ = now;
+        for (auto& r : routes_)
+            if (asleep(r) && int32_t(now - r.generation) >= 0) r = {};
+    }
+    void sleeping(uint8_t* mask) {
+        std::memset(mask, 0, kMaxNodes / 8);
+        for (NodeId i = 1; i < kMaxNodes; ++i)
+            if (asleep(routes_[i])) mask[i / 8] |= 0x80 >> (i % 8);
+    }
+    void topology(uint8_t* data) {
+        sleeping(data);
+        std::memcpy(data + kMaxNodes / 8, epochs_.data(), epochs_.size());
+    }
+
     NodeId find(uint64_t uid) {
         refresh();
         if (uid) for (NodeId i = 1; i < kMaxNodes; ++i)
-            if (routes_[i].uid == uid) return i;
+            if (routes_[i].uid == uid && !asleep(routes_[i])) return i;
         return 0;
     }
     uint64_t uniqueId(NodeId id) {
         refresh();
-        return valid(id) ? routes_[id].uid : 0;
+        return valid(id) && !asleep(routes_[id]) ? routes_[id].uid : 0;
     }
     bool send(NodeId id, const uint8_t* data, uint16_t size) {
         if (!uniqueId(id) || !data || !size || size > kMaxDataSize) return false;
@@ -425,14 +459,14 @@ public:
     void submitTxPacket(NodeId id, uint16_t size) {
         refresh();
         const auto r = valid(id) ? routes_[id] : Route{};
-        wired.submitTxPacket(r.uid ? r.physical : kInvalidNode, size, r.remote);
+        wired.submitTxPacket(r.uid && !asleep(r) ? r.physical : kInvalidNode, size, r.remote);
     }
     void connected(uint8_t* mask) {
         refresh();
         std::memset(mask, 0, kMaxNodes / 8);
         mask[0] = 0x80;
         for (NodeId i = 1; i < kMaxNodes; ++i)
-            if (routes_[i].uid) mask[i / 8] |= 0x80 >> (i % 8);
+            if (routes_[i].uid && !asleep(routes_[i])) mask[i / 8] |= 0x80 >> (i % 8);
     }
     uint8_t applicationCredits(uint8_t freed) {
         const auto internal = std::min<uint16_t>(managementCredits_, freed);
@@ -451,15 +485,28 @@ public:
                 auto c = Change::read(p->node.data);
                 if (valid(c.id)) {
                     auto slot = lookup(src, c.id);
-                    if (!slot && c.uid) slot = lookup(0, 0);
+                    const auto previous = slot;
+                    if (c.uid) {
+                        for (NodeId i = 1; i < kMaxNodes; ++i)
+                            if (asleep(routes_[i]) && routes_[i].uid == c.uid) slot = i;
+                        if (!slot) slot = lookup(0, 0);
+                    }
                     if (slot) {
                         if (c.uid && !c.send(wired, src)) {
                             wired.deferRxData();
                             break;
                         }
-                        if (c.uid) ++managementCredits_;
-                        routes_[slot] = c.uid ? Route{c.uid, src, c.id, members.peers[src].generation}
-                                              : Route{};
+                        auto& r = routes_[slot];
+                        if (c.uid) {
+                            ++managementCredits_;
+                            if (previous && previous != slot) routes_[previous] = {};
+                            ++epochs_[slot];
+                            r = {c.uid, src, c.id, members.peers[src].generation};
+                        } else if (c.generation & Change::sleeping) {
+                            // Allow oscillator error, discovery and contention on wake.
+                            const uint32_t seconds = c.generation & 0xffff;
+                            r = {r.uid, 0, control, nowMs_ + seconds * 1200u + 5000u};
+                        } else r = {};
                     }
                 }
             } else if (auto id = lookup(src, remote)) {

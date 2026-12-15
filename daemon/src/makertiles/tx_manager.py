@@ -3,6 +3,7 @@ Copyright © 2024 - 2025 Sean Bremner. All rights reserved.>>
 '''
 
 import collections
+import logging
 import threading
 
 from . import field_protocol
@@ -80,8 +81,8 @@ class TxManager:
         with self._cond:
             if self._max_credits is None:
                 return
-            if self._credits <= self._max_credits:
-                self._credits += returned_tx_credits
+            if self._credits < self._max_credits:
+                self._credits = min(self._max_credits, self._credits + returned_tx_credits)
                 self._cond.notify_all()
 
     def get_matching_request(self, id: int) -> field_protocol.Request:
@@ -100,7 +101,7 @@ class TxManager:
     ################ Internal Tx thread ########################################
 
     def _tx_send(self, data, requests):
-        self.logger.info(f"Tx: {len(requests)} requests")
+        self.logger.debug("Tx: %d requests", len(requests))
         # write() returns the number of bytes written, 0 if the device wasn't
         # ready (retry), or None if the port failed and was closed (give up so
         # we don't spin forever on a dead link).
@@ -114,7 +115,8 @@ class TxManager:
 
         # TODO: we can't tell if the packet was sent or not, we need to handle this in the future
         for request in requests:
-            self.logger.info("Tx: " + field_protocol.request_to_string(request))
+            if self.logger.isEnabledFor(logging.DEBUG):
+                self.logger.debug("Tx: %s", field_protocol.request_to_string(request))
             if request.command == field_protocol.Command.SENDING_FIELDS:
                 # A "set" has no data response, so retire it as soon as it's on the wire.
                 self.return_id(request.id)

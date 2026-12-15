@@ -11,7 +11,7 @@ INC = -DSTM32F103xB -DUSE_HAL_DRIVER -ICore -ICore/Inc -I../../../protocol \
       -I$(HAL)/Inc -IUSB_DEVICE/App -IUSB_DEVICE/Target -I$(LIB)/Core/Inc -I$(LIB)/Class/CDC/Inc
 C = $(wildcard Core/Src/*.c $(HAL)/Src/*.c USB_DEVICE/App/*.c USB_DEVICE/Target/*.c \
     $(LIB)/Core/Src/*.c $(LIB)/Class/CDC/Src/*.c) Core/Libraries/useful.c
-CPP = Core/Src/board.cpp Core/Libraries/myAssert.cpp Core/stm32/stm32F1SpiMaster.cpp Core/microbus/microbus.cpp
+CPP = Core/Src/board.cpp Core/Libraries/myAssert.cpp Core/stm32/stm32F1SpiMaster.cpp Core/stm32/stm32F1Usb.cpp Core/microbus/microbus.cpp
 OBJ = $(addprefix $(OUT)/,$(C:.c=.o) $(CPP:.cpp=.o)) $(OUT)/startup.o
 
 .PHONY: all

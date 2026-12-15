@@ -19,6 +19,7 @@ class ArrayFieldDescriptor:
         self.board = board
 
     def __getitem__(self, key):
+        self.uiboard._require_online()
         if self.field.streaming:
             return self.board.read_stream(self.field.start_field)
 
@@ -42,8 +43,9 @@ class ArrayFieldDescriptor:
             raise TypeError("Field indices must be integers or slices")
 
     def __setitem__(self, key, value):
+        self.uiboard._require_online()
         # print("Setting field array key", key)
-        self.board_manager.logger.info(f"Setting attribute {self.field.name}[{key}]: {value}")
+        self.board_manager.logger.debug("Setting attribute %s[%s]: %s", self.field.name, key, value)
         if isinstance(key, slice):
             start, stop, step = key.indices(self.field.span)
             if step != 1:
@@ -80,6 +82,7 @@ class ArrayFieldDescriptor:
         return self.field.span
 
     def __iter__(self):
+        self.uiboard._require_online()
         self.board_manager.get_fields(self.board.id, self.field.start_field, self.field.span, self.uiboard._get_timeout)
         return iter(self.field.data)
 
@@ -97,6 +100,7 @@ class FieldDescriptor:
         return self.field.data[0]
 
     def get(self):
+        self.uiboard._require_online()
         if self.field.streaming:
             return self.board.read_stream(self.field.start_field)
 
@@ -104,6 +108,7 @@ class FieldDescriptor:
         return self.field.data[0]
 
     def set(self, value):
+        self.uiboard._require_online()
         # print("Setting field", self.field.name, " value", value)
         # Writes are fire-and-forget (non-blocking): set_fields queues the
         # request and returns without waiting for the device. The only failure
@@ -145,6 +150,19 @@ class UIBoard:
         if board.name == "screen":
             ui_methods.add_screen_methods(self)
     
+    def _require_online(self):
+        if not self._board.online:
+            state = "sleeping" if self._board.sleeping else "disconnected"
+            raise ConnectionError(f"{self._board.full_name} is {state}")
+
+    def cached(self, name, index=0):
+        """Return the last confirmed (value, age in seconds), or None."""
+        field = object.__getattribute__(self, name).field
+        sample = field.samples.get(index)
+        if sample is None:
+            return None
+        return sample[0], time.monotonic() - sample[1]
+
     def __getattribute__(self, name):
         if name[0] == '_':
             return super().__getattribute__(name)
@@ -156,6 +174,10 @@ class UIBoard:
                 return field.get()
             elif isinstance(field, ArrayFieldDescriptor):
                 return field
+        elif name in ("online", "sleeping"):
+            return getattr(self._board, name)
+        elif name == "cached":
+            return super().__getattribute__(name)
         elif name in self._method_names:
             return super().__getattribute__(name)
         else:

@@ -22,10 +22,11 @@ class RxManager:
     def _process_rx(self):
         try:
             while True:
-                for raw_packet in self.connection.read():
-                # while True:
-                    packet = memoryview(raw_packet) #self.connection.read())
-                    self._process_rx_packet(packet)
+                packets = self.connection.read()
+                if packets is None:
+                    return
+                for raw_packet in packets:
+                    self._process_rx_packet(memoryview(raw_packet))
         except Exception as e:
             self.logger.exception(f"An error occurred {e}")
             raise
@@ -101,13 +102,19 @@ class RxManager:
                     self.board_manager.update_field_info_from_packet(src_node, matching_request.field_index, data)
 
                 elif command == field_protocol.Command.SENDING_CONNECTED_NODES:
-                    connected_nodes = []
-                    for i in range(field_protocol.MAX_NODES):
-                        byte_index = i // 8
-                        bit_index = 7 - (i % 8)
-                        if (data[byte_index] >> bit_index) & 0x1:
-                            connected_nodes.append(i)
-                    self.board_manager.update_connected_nodes_from_packet(connected_nodes)
+                    width = field_protocol.MAX_NODES // 8
+                    if len(data) not in (width, 2 * width + field_protocol.MAX_NODES):
+                        raise ValueError("Invalid connectivity response length")
+
+                    def nodes(mask):
+                        return [i for i in range(field_protocol.MAX_NODES)
+                                if mask[i // 8] & (0x80 >> (i % 8))]
+
+                    if len(data) == width:
+                        self.board_manager.update_connected_nodes_from_packet(nodes(data))
+                    else:
+                        self.board_manager.update_connected_nodes_from_packet(
+                            nodes(data), nodes(data[width:]), bytes(data[2 * width:]))
 
                 else:
                     # A recognized opcode with no rx handler (e.g. a request-only

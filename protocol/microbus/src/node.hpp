@@ -183,6 +183,8 @@ public:
         txEngine_.submitAllocatedTxPacket(kMasterNode, PacketType::NodeData, numBytes);
     }
 
+    bool hasPendingRx() const { return rxQueue_.hasData(); }
+
     Packet* peekRxPacket() noexcept {
         return rxQueue_.peekNextDataPacket();
     }

@@ -17,6 +17,11 @@ void protocolInit(
         TIM_HandleTypeDef* htim,
         uint16_t psGpioPin
     );
+#ifdef ENABLE_BATTERY_MODULE
+bool protocolPendingTx();
+void protocolSuspend();
+void protocolResume();
+#endif
 void protocol_GPIO_EXTI_Rising_Callback();
 void protocol_TIM_PeriodElapsedCallback(); // Every 200us
 

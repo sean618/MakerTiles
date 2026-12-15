@@ -3,16 +3,11 @@
 #if defined(ENABLE_WIRELESS_MODULE) || defined(TEST_WIRELESS)
 namespace microbus::wireless {
 
-void WirelessFields::init(Power& p, uint64_t uid, const fp::FieldTable* diagnostics) {
+void WirelessFields::init(uint64_t uid, const fp::FieldTable* diagnostics) {
     using namespace fp;
-    constexpr auto rw = FieldFlags::Gettable | FieldFlags::Settable;
-    fields[0] = {&p.requested, "sleep_seconds", 1, FieldDataType::Uint, 4, rw, nullptr, nullptr, "s"};
-    fields[1] = {&p.fallback, "default_sleep_seconds", 1, FieldDataType::Uint, 4, rw, nullptr, nullptr, "s"};
-    fields[2] = {&p.awakeSeconds, "awake_timeout_seconds", 1, FieldDataType::Uint, 4, rw, nullptr, nullptr, "s"};
-    fields[3] = {&p.wakes, "wake_count", 1, FieldDataType::Uint, 4, FieldFlags::Gettable, nullptr, nullptr, ""};
-    BoardInfo info{"wireless", "wireless", uid, 4};
-    tables[1] = diagnostics;
-    processor.init(info, tables, diagnostics ? 2 : 1, false);
+    BoardInfo info{"wireless", "wireless", uid, 0};
+    table = diagnostics;
+    processor.init(info, &table, 1, false);
     processor.setNodeId(route);
 }
 
@@ -39,9 +34,7 @@ void WirelessFields::produce(Message& msg) {
 namespace {
 using namespace microbus::wireless;
 Board board;
-Power power;
 Detector detector;
-const WirelessBusConfig* bus;
 const Nrf24Config* radio;
 const fp::FieldTable* diagnostics;
 uint64_t uid;
@@ -59,12 +52,13 @@ void resetRadio() {
 
 void changeRole(Role next) {
     wirelessBus::suspend();
-    board.select(next, uid, &power, diagnostics);
-    if (online) online = nrf24Listen();
+    board.select(next, uid, diagnostics);
+    if (next != Role::Listening && !online) resetRadio();
+    else if (online) online = nrf24Listen();
     transmitting = false;
     previousUs = wirelessBus::micros();
     board.resetRadio(previousUs);
-    if (next == Role::Agent) power.begin(previousUs);
+
     wirelessBus::resume(board);
 }
 
@@ -88,29 +82,15 @@ bool radioTick(uint32_t t) {
     return !transmitting || nrf24Transmit(data.data());
 }
 
-void sleepAgent(uint32_t seconds) {
-    wirelessBus::suspend();
-    board.select(Role::Listening, 0);
-    const bool poweredDown = nrf24PowerDown();
-    softAssert(poweredDown, "Radio power down");
-    if (wirelessBus::sleep(seconds, *bus)) ++power.wakes;
-    else softAssert(false, "RTC wake");
-    resetRadio();
-    detector = {};
-    detector.observe(wirelessBus::micros(), true, false);
-    wirelessBus::resume(board);
-}
 } // namespace
 
 void initWireless(const WirelessBusConfig& wire, const Nrf24Config& rf,
                   uint64_t identity, const fp::FieldTable* fields) {
-    bus = &wire;
     radio = &rf;
     uid = identity;
     diagnostics = fields;
     HAL_Delay(100); // nRF24 power-on reset
     wirelessBus::init(wire);
-    resetRadio();
     wirelessBus::resume(board);
 }
 
@@ -144,7 +124,5 @@ void loopWireless() {
     }
     wirelessBus::localSlot(board, wirelessBus::micros());
     board.service();
-    const auto seconds = power.poll(now, board.agent().drained() && !transmitting);
-    if (seconds) sleepAgent(seconds);
 }
 #endif

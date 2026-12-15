@@ -4,6 +4,7 @@ Copyright © 2024 - 2025 Sean Bremner. All rights reserved.>>
 
 from typing import List, Tuple
 import threading
+import time
 
 from . import field_protocol
 
@@ -11,6 +12,8 @@ class Field:
     def __init__(self, index : int) -> None:
         self.index = index
         self.data = []
+        # A local fire-and-forget write is not a confirmed sample.
+        self.samples = {}
         self.name = ""
         self.units = ""
         self.start_field = 0
@@ -25,6 +28,9 @@ class Board:
     def __init__(self, id : int, logger) -> None:
         self.logger = logger
         self.id = id
+        self.online = True
+        self.sleeping = False
+        self.epoch = None
         self.name = ""
         self.custom_name = ""
         self.unique_id = 0
@@ -97,6 +103,7 @@ class Board:
                 for i in range(num_sub_fields):
                     try:
                         field.data[i + offset], pos = field_protocol.decode_field_data(incoming_data, pos, field.size, field.type)
+                        field.samples[i + offset] = (field.data[i + offset], time.monotonic())
                     except Exception:
                         self.logger.exception(f"Error processing read field data, field:{i}, name:{field.name}, size:{field.size}, read_data:{incoming_data.hex()}")
 

@@ -160,6 +160,13 @@ public:
             }
         }
 
+        // A rapid power cycle can repeat a UID before the old session
+        // expires. Let normal TTL cleanup release its buffers and routes
+        // before accepting a retry, even when a second address is free.
+        if (peers_) {
+            for (NodeId id = kFirstNode; id < slots_; ++id)
+                if (peers_[id].uid == uniqueId) return;
+        }
         if (activeNodes_->numNodes >= limit_) {
             ++(*networkFullCount);
             return;

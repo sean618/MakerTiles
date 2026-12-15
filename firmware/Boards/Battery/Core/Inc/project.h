@@ -1,6 +1,7 @@
 
 #ifndef PROJECT_H
 #define PROJECT_H
+#define FP_HOST_ASSERT 0
 
 #include "stm32g030xx.h" // GPIO defs
 #include "stm32g0xx_hal.h" // Get tick, delay

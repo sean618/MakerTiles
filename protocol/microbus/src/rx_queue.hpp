@@ -81,6 +81,8 @@ public:
         });
     }
 
+    bool hasData() const { return !queue_.empty(); }
+
     // ---- application read API ----
 
     // Peek the next data packet without removing it, skipping any tombstones

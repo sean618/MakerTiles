@@ -16,10 +16,8 @@ struct WirelessFields {
     using Table = fp::FieldTable;
     static constexpr NodeId route = WirelessBuffers::routes;
     fp::FpProcessor processor{};
-    fp::FieldEntry fields[4]{};
-    fp::FieldTable table{fields, 4};
-    const fp::FieldTable* tables[2]{&table, nullptr};
-    void init(Power& power, uint64_t uid, const fp::FieldTable* diagnostics);
+    const fp::FieldTable* table{};
+    void init(uint64_t uid, const fp::FieldTable* diagnostics);
     bool consume(Message& msg);
     void produce(Message& msg);
 };
