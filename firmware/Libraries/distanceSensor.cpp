@@ -1,5 +1,5 @@
 
-#include "project.h"
+#include "distanceSensor.h"
 #ifdef ENABLE_DISTANCE_MODULE
 
 #include <stdio.h>

@@ -1,4 +1,4 @@
-#include "project.h"
+#include "dcmotors.h"
 #ifdef ENABLE_DCMOTOR_MODULE
 
 #include <stdio.h>

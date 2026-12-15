@@ -5,7 +5,9 @@
 #include "stm32f1xx.h" // GPIO defs
 #include "stm32f1xx_hal.h" // Get tick, delay
 #include "stm32f1xx_hal_tim.h"
+#ifdef __cplusplus
 #include "FieldProtocol/fpCommon.hpp"
+#endif
 #include "Libraries/myAssert.h"
 
 #define ENABLE_DISTANCE_MODULE

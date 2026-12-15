@@ -2,10 +2,12 @@
 #ifndef PROJECT_H
 #define PROJECT_H
 
-#include "stm32g030xx.h" // GPIO defs
-#include "stm32g0xx_hal.h" // Get tick, delay
-#include "stm32g0xx_hal_tim.h"
+#include "stm32c011xx.h" // GPIO defs
+#include "stm32c0xx_hal.h" // Get tick, delay
+#include "stm32c0xx_hal_tim.h"
+#ifdef __cplusplus
 #include "FieldProtocol/fpCommon.hpp"
+#endif
 #include "Libraries/myAssert.h"
 
 #define ENABLE_ROTARY_ENCODER_MODULE

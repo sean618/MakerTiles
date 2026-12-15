@@ -14,6 +14,7 @@
 
 #ifndef USE_SPI_MASTER
 
+#include "stm32Node.h"
 #include <cstdint>
 #include <cstring>
 
@@ -101,7 +102,7 @@ static void restoreGPIOConfigSTM32F103(GPIO_TypeDef* GPIOx, uint16_t gpioPin, ui
         pinIndex++;
     }
 
-    uint32_t* crReg;
+    volatile uint32_t* crReg;
     uint8_t bitShift;
 
     if (pinIndex < 8) {
@@ -142,7 +143,7 @@ static inline void setMisoPinMode(bool highImpedance) {
     #endif
 }
 
-extern "C" void protocol_GPIO_EXTI_Rising_Callback() {
+void protocol_GPIO_EXTI_Rising_Callback() {
     if (spiNode.spiStarted == false) {
         return;
     }
@@ -172,11 +173,14 @@ extern "C" void protocol_GPIO_EXTI_Rising_Callback() {
         if (spiNode.spiIndex == 1) {
             __HAL_RCC_SPI1_FORCE_RESET();
             __HAL_RCC_SPI1_RELEASE_RESET();
-        } else {
+        }
+#if defined(SPI2)
+        else {
             myAssert(spiNode.spiIndex == 2, "");
             __HAL_RCC_SPI2_FORCE_RESET();
             __HAL_RCC_SPI2_RELEASE_RESET();
         }
+#endif
         res = HAL_SPI_Init(spiNode.hspi);
         myAssert(res == HAL_OK, "SPI restart failed");
 
@@ -223,7 +227,7 @@ extern "C" void protocol_GPIO_EXTI_Rising_Callback() {
     }
 }
 
-extern "C" void protocol_TIM_PeriodElapsedCallback() {
+void protocol_TIM_PeriodElapsedCallback() {
     fpNode.processRxTx();
     node.updateTimeUs(200);
 }

@@ -1,6 +1,6 @@
 /* Copyright (c) 2024 Sean Bremner */
 
-#include "project.h"
+#include "screen.h"
 #ifdef ENABLE_SCREEN_MODULE
 
 // Half Duplex master SPI - 8 bits motorola MSB first

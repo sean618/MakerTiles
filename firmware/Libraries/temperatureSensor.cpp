@@ -1,5 +1,5 @@
 
-#include "project.h"
+#include "temperatureSensor.h"
 #ifdef ENABLE_TEMPERATURE_MODULE
 
 #include <stdio.h>

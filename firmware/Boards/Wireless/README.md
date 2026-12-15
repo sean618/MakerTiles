@@ -38,8 +38,8 @@ It exposes the tiles through FieldProtocol and hides the bridge itself.
 
 ## Memory budget
 
-With Arm GCC 13.3.1, `-Os` and LTO the image uses 31,808 of 32,768 flash
-bytes, leaving 960 bytes. Both roles run from one image. The union saves RAM, but flash still
+With Arm GCC 13.3.1, `-Os` and LTO the image uses 31,844 of 32,768 flash
+bytes, leaving 924 bytes. Both roles run from one image. The union saves RAM, but flash still
 contains master and node code for both the 190-byte SPI frame and 32-byte
 radio frame. Keep membership algorithms independent of peer table capacity.
 Use unsigned arithmetic for counts and indices to avoid linking a second

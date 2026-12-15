@@ -21,6 +21,10 @@ typedef enum {
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void modifyBitsU16(uint16_t * regData, uint16_t data, uint8_t startBit, uint8_t numBits);
 void modifyBitsU8(uint8_t * regData, uint8_t data, uint8_t startBit, uint8_t endBit);
 uint8_t getBitsU8(uint8_t data, uint8_t startBit, uint8_t endBit);
@@ -97,6 +101,10 @@ typedef struct {
 */
 #ifdef F0
 __attribute__((weak)) void setupCanHw();
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* USEFUL_H */

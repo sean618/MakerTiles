@@ -38,6 +38,10 @@
 #define GREY    COLOR565(0xFF/2, 0xFF/2, 0xFF/2)
 #define COLOR565(r, g, b) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3))
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void initTft(GPIO_TypeDef* csGpioSection, uint16_t csGpioPin, GPIO_TypeDef* dcGpioSection, uint16_t dcGpioPin,
            GPIO_TypeDef* resetGpioSection, uint16_t resetGpioPin, SPI_HandleTypeDef * spi);
 
@@ -49,5 +53,9 @@ void waitForDma(void);
 bool dmaBusy();
 void tftInvertColors(bool invert);
 void tftSetRotation(uint8_t m);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif //ENABLE_SCREEN_MODULE

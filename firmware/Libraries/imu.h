@@ -4,8 +4,6 @@
 
 #ifdef ENABLE_IMU_MODULE
 
-#include "bno055.h"
-
 #define IMU_I2C
 
 #include "FieldProtocol/fpCommon.hpp"
@@ -24,6 +22,6 @@ void initImu(
     #endif
 );
 
-void loopImu();
+void loopImu(uint32_t ticks);
 
 #endif //ENABLE_IMU_MODULE

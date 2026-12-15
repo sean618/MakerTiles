@@ -6,7 +6,7 @@
 #include "stdlib.h"
 
 #include "project.h"
-#include "stm32g0xx_hal.h"
+#include "stm32c0xx_hal.h"
 #include "stm32/stm32Node.h"
 #include "Libraries/rotaryEncoder.h"
 #include "Libraries/button.h"

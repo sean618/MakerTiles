@@ -1,4 +1,4 @@
-#include "project.h"
+#include "lightSensor.h"
 
 #ifdef ENABLE_LIGHT_SENSOR_MODULE
 

@@ -1,5 +1,5 @@
 /* Copyright (c) 2024 Sean Bremner */
-#include "project.h"
+#include "joystick.h"
 #ifdef ENABLE_JOYSTICK_MODULE
 
 #include <stdio.h>

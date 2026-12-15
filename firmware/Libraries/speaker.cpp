@@ -1,4 +1,4 @@
-#include "project.h"
+#include "speaker.h"
 
 #ifdef ENABLE_SPEAKER_MODULE
 

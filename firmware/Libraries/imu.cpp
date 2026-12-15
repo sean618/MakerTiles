@@ -5,7 +5,9 @@
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
+extern "C" {
 #include "bno055.h"
+}
 #include "imu.h"
 
 typedef struct {
