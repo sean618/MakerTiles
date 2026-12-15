@@ -253,6 +253,8 @@ void radioSchedulingTest() {
     unsigned tick = 0;
     uint32_t next = 0;
     bool dropReply = false;
+    unsigned fade = 0;
+    uint32_t fadeUntil = 0;
     auto step = [&] {
         Payload down{}, up{};
         ++tick;
@@ -263,7 +265,9 @@ void radioSchedulingTest() {
         if (!sending) {
             const bool drop = replying && dropReply && compact::type(up) == PacketType::NodeData;
             if (drop) dropReply = false;
-            controller.receiveRadio(replying && !drop ? &up : nullptr, boundary);
+            const bool blocked = fade || boundary < fadeUntil;
+            controller.receiveRadio(replying && !drop && !blocked ? &up : nullptr, boundary);
+            if (fade) --fade;
         }
         if (!replying) peer.receiveRadio(sending ? &down : nullptr, boundary);
     };
@@ -287,7 +291,42 @@ void radioSchedulingTest() {
         *reply = request;
         agent.submitTxPacket(0, 1, 2);
         dropReply = request == 15;
-        while (!master.peekRxPacket() && tick - start < 64) step();
+        // The request was already acknowledged. A short fade can hide
+        // both the first response and the agent's queue-depth reports.
+        auto& slot = controller.controller().slot;
+        const auto extended = slot.extendedPolls;
+        if (request == 24) fade = 4;
+        // Outlast the continuous recovery polls. A full passive pause
+        // here would hold up the queued response by another half second.
+        const auto beforeFade = next;
+        if (request == 27) fadeUntil = next + (slot.recoverySlots + 2) * BoardFrame::slotUs;
+        // A longer loss should consume four quick polls and still reach
+        // the original polling deadline without starting a second pause.
+        if (request == 28)
+            fadeUntil = next + (slot.pauseSlots + slot.recoverySlots - 12) * BoardFrame::slotUs;
+        const unsigned timeout = request == 28 ? slot.pauseSlots + slot.recoverySlots + 32 : 64;
+        unsigned retries = 0;
+        while (!master.peekRxPacket() && tick - start < timeout) {
+            step();
+            if (request == 28 && slot.retries > retries) {
+                assert(slot.retries == retries + 1);
+                assert(slot.span == (slot.firstWait << retries));
+                ++retries;
+            }
+        }
+        if (request == 28) {
+            assert(retries == slot.retryCount);
+            assert(next >= fadeUntil && next - fadeUntil < 32 * BoardFrame::slotUs);
+            assert(slot.retries == 0);
+        }
+        if (request == 24) {
+            assert(!fade && slot.extendedPolls > extended);
+            assert(slot.replyTurns >= slot.missedTurns && slot.missedTurns >= 4);
+        }
+        if (request == 27) {
+            assert(next >= fadeUntil);
+            assert(next - beforeFade < slot.pauseSlots * BoardFrame::slotUs);
+        }
         assert(!dropReply && master.peekRxPacket() && master.peekRxPacket()->node.data[0] == request);
         master.popRxData();
         for (int i = 0; i < 3; ++i) step();
@@ -389,10 +428,14 @@ void idleTest() {
     sys.nodes[2]->init(sim.nodeBusItf(2), info, &table, 1);
     sys.daemon.init(sim.daemonItf(), [&] { sys.pump(); });
     auto pump = [&](unsigned n) { while (n--) sys.pump(); };
+    // Membership expiry scales with radio slot length. Allow one idle
+    // poll after expiry for the controller to reap the disconnected node.
+    constexpr auto expiry = ttlTick(BoardFrame::slotUs) * kMasterMaxTtl + 550000;
+
     pump(6000);
     assert(sim.port.net.find(502) && sim.port.net.find(505));
     sim.powered[1] = false;
-    pump(6000);
+    pump(expiry / 500);
     assert(!sim.port.net.find(505));
     auto frames = sim.transmissions + sim.uplinks;
     pump(6000);
@@ -413,7 +456,7 @@ void idleTest() {
     pump(500);
     assert(power.poll(sim.time / 1000) == seconds);
     sim.powered[0] = false;
-    pump(6000);
+    pump(expiry / 500);
     frames = sim.transmissions + sim.uplinks;
     pump(4000);
     assert(sim.transmissions + sim.uplinks == frames);
@@ -428,13 +471,13 @@ void idleTest() {
     assert(reason == battery::Power::Button);
     // A short button press can restart the agent before its old lease expires.
     sim.powered[1] = false;
-    pump(6000);
+    pump(expiry / 500);
     sim.powered[0] = false;
     pump(700);
     sim.tiles[2].reset();
     sim.tiles[3].reset();
     sim.powered[0] = true;
-    for (unsigned i = 0; i < 10000; ++i) {
+    for (unsigned i = 0; i < expiry / 500 + 4000; ++i) {
         pump(1);
         assert(sim.bridge.controller().radio.numActiveNodes() <= 1);
     }

@@ -14,7 +14,8 @@ static const Nrf24Config radio = {
     GPIOA, GPIO_PIN_11, // CE
     GPIOC, GPIO_PIN_14, // CSN
     GPIOA, GPIO_PIN_2,  // active-low IRQ
-    42, {0x4d, 0x54, 0xb6, 0x32, 0xac}
+    microbus::wireless::WirelessBuffers::rateKbps,
+    microbus::wireless::WirelessBuffers::channel, {0x4d, 0x54, 0xb6, 0x32, 0xac}
 };
 
 extern "C" void boardInit() {

@@ -66,13 +66,36 @@ struct ControllerSlot {
     bool listening = false;
     // Only the wireless board enables passive operation. Pause on a master
     // turn so the first frame after silence always carries a fresh schedule.
+    // Missing replies after real traffic are ambiguous. Give an agent
+    // time to report its backlog before taking the long idle pause.
+    bool recentData = false, missedReply = false, unanswered = false;
+    uint8_t retries = 0;
     uint16_t quiet = 0, pause = 0;
+    // Count only assigned reply turns. Silence during discovery, idle
+    // listening or an unclaimed join slot is expected.
+    uint32_t replyTurns = 0, missedTurns = 0, extendedPolls = 0;
     // Keep the passive poll interval at or below 500 ms for longer slots.
     static constexpr unsigned quietSlots = 8;
+    static constexpr unsigned recoverySlots = 3 * quietSlots;
     static constexpr unsigned pauseSlots = std::min(500u, unsigned(500000 / F::slotUs));
-    static_assert(pauseSlots > F::slots + 1);
+    // Fit four increasingly spaced polls inside one normal pause. The
+    // last wait consumes the remainder, keeping the original poll deadline.
+    static constexpr unsigned retryCount = 4;
+    static constexpr unsigned retryWindows = retryCount * quietSlots;
+    static_assert(pauseSlots > retryWindows);
+    static constexpr unsigned firstWait = std::max(unsigned(F::slots + 2),
+                                                  (pauseSlots - retryWindows) / 24);
+    static constexpr unsigned retryCost = firstWait * ((1u << retryCount) - 1) + retryWindows;
+    static_assert(pauseSlots > retryCost + F::slots + 1);
+    uint16_t span = pauseSlots;
     static_assert(2 * pauseSlots * F::slotUs < nodeTimeout(F::slotUs));
-    void activity() { quiet = pause = 0; }
+    void activity(bool data = false) {
+        quiet = pause = 0;
+        recentData = data;
+        missedReply = unanswered = false;
+        retries = 0;
+        span = pauseSlots;
+    }
     template <int N, int T, unsigned Slots>
     bool begin(Master<N, F, T, Slots>& master, Payload& bytes, uint32_t duration = F::slotUs) {
         listening = passive && !discoveryUs && !master.numActiveNodes();
@@ -85,25 +108,38 @@ struct ControllerSlot {
         if (passive) {
             // Let the last advertised schedule expire before restarting.
             // Downlink work then interrupts the idle wait immediately.
-            if (discoveryUs || (master.hasPendingTx() && pauseSlots - pause > F::slots + 1))
-                activity();
+            const bool pending = master.hasPendingTx();
+            if (discoveryUs || (pending && span - pause > F::slots + 1))
+                activity(pending);
             if (pause) {
                 --pause;
                 listening = true;
                 return false;
             }
-            if (quiet >= quietSlots && master.currentTxNode == kMasterNode) {
-                quiet = 0;
-                pause = pauseSlots - 1;
+            const auto limit = missedReply ? recoverySlots : quietSlots;
+            if (quiet >= limit && master.currentTxNode == kMasterNode) {
+                // If the last assigned turn was silent after traffic,
+                // poll again soon. Ordinary idle polls never arm retries.
+                if (unanswered && (recentData || retries) && retries < retryCount) {
+                    span = firstWait << retries++;
+                    recentData = missedReply = unanswered = false;
+                    quiet = 0;
+                } else {
+                    const bool finish = retries == retryCount && unanswered;
+                    activity();
+                    if (finish) span = pauseSlots - retryCost;
+                }
+                pause = span - 1;
                 listening = true;
                 return false;
             }
+            if (quiet == quietSlots && missedReply) ++extendedPolls;
             ++quiet;
         }
         if (master.currentTxNode != kMasterNode) return false;
         F* tx = nullptr;
         master.halfDuplexTransmit(&tx, compactRadio<F>);
-        if (packetType(tx) != PacketType::MasterEmpty) activity();
+        if (packetType(tx) != PacketType::MasterEmpty) activity(packetType(tx) == PacketType::MasterData);
         encode(bytes, *tx);
         return true;
     }
@@ -121,7 +157,16 @@ struct ControllerSlot {
                 : master.currentTxNode == p->node.srcNodeId);
         // An ACK can carry a nonzero backlog while the sender waits for
         // its retransmit window. Keep scheduling until that work drains.
-        if (ok && (packetType(p) != PacketType::NodeEmpty || p->node.bufferLevel != 0)) activity();
+        if (ok && (packetType(p) != PacketType::NodeEmpty || p->node.bufferLevel != 0))
+            activity(packetType(p) != PacketType::NewNodeRequest);
+        if (master.currentTxNode != kUnallocatedNode && master.currentTxNode != kMasterNode) {
+            unanswered = !ok;
+            ++replyTurns;
+            if (!ok) {
+                ++missedTurns;
+                if (recentData) missedReply = true;
+            }
+        }
         master.halfDuplexReceive(!ok, compactRadio<F>);
         return ok;
     }

@@ -68,15 +68,19 @@ def draw_text(self, x, y, text, size, colour, background_colour):
             break
     
     self._logger.info("Draw text starting")
-    chars = list(text) + ['\0']
-    self._fields[start_idx].data[0:len(chars)] = chars
+    field = self._fields[start_idx]
+    if len(text) >= field.span:
+        raise ValueError(f"Screen text must fit in {field.span - 1} characters")
+    # A reconnect may precede the first successful text read. Encode the
+    # complete field, including its terminator, without relying on cached data.
+    field.data[:] = list(text.ljust(field.span, '\0'))
     self._fields[start_idx + 1].data[0] = x
     self._fields[start_idx + 2].data[0] = y
     self._fields[start_idx + 3].data[0] = size
     self._fields[start_idx + 4].data[0] = colour
     self._fields[start_idx + 5].data[0] = background_colour
     self._fields[start_idx + 6].data[0] = True
-    self._board_manager.set_fields(self._board.id, start_idx, 64 + 6, self._set_timeout)
+    self._board_manager.set_fields(self._board.id, field.start_field, field.span + 6, self._set_timeout)
     self._logger.info("Draw text finished")
 
 

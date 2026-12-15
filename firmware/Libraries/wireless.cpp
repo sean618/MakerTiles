@@ -49,6 +49,7 @@ struct RadioTiming {
     int32_t minGapUs;
     uint32_t shortReplies;
     int32_t minReplyGapUs;
+    uint32_t received;  // hardware CRC passed, before schedule/sequence checks
 };
 volatile RadioTiming radioTiming{};
 uint32_t txStartUs;
@@ -114,6 +115,7 @@ bool radioTick(uint32_t t) {
         break;
     }
     case NRF_RECEIVED:
+        radioTiming.received++;
         board.receiveRadio(&data, t - WirelessBuffers::rxDelayUs);
         break;
     case NRF_IDLE:

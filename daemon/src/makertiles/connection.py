@@ -28,10 +28,10 @@ class Connection:
             for port in serial.tools.list_ports.comports():
                 if port.product and 'MakerTiles' in port.product:
                     if port_name != None:
-                        raise Exception("Multiple MakerTiles devices found. Specify port name.")
+                        raise ValueError("Multiple MakerTiles devices found. Specify port name.")
                     port_name = port.device
             if port_name == None:
-                raise Exception("No MakerTiles device found. Check it is plugged in.")
+                raise ConnectionError("No MakerTiles device found. Check it is plugged in.")
 
         try:
             self.port = serial.Serial(port_name, baudrate=BAUD_RATE, write_timeout=1.0, timeout=0.05)
@@ -65,8 +65,8 @@ class Connection:
 
     def read(self):
         """Return complete packets, an empty list on timeout, or None on disconnect."""
+        port = self.port
         try:
-            port = self.port
             if port is None:
                 return None
 
@@ -95,12 +95,15 @@ class Connection:
             self._prev_read_data = stream[pos:]
             return packets
         except Exception:
+            # Closing the port from another thread can interrupt a blocking read.
+            if self.port is not port:
+                return None
             self.logger.exception("Read failed, closing port")
             self.close()
             return None
 
     def close(self):
-        if self.port is not None:
+        port, self.port = self.port, None
+        if port is not None:
             self.logger.info("Port closed")
-            self.port.close()
-            self.port = None
+            port.close()

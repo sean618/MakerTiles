@@ -28,7 +28,7 @@ set(DAEMON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/daemon)
 if(PYTEST_EXECUTABLE)
     # Pure-Python: field-protocol encode/decode round trips. No native lib.
     add_test(NAME python_unit
-             COMMAND ${PYTEST_EXECUTABLE} -q tests/test_field_protocol.py
+             COMMAND ${PYTEST_EXECUTABLE} -q tests/test_field_protocol.py tests/test_walk_test.py
              WORKING_DIRECTORY ${DAEMON_DIR})
 
     # Integration: the real Python daemon talks to the C field protocol through

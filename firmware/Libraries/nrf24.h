@@ -16,6 +16,7 @@ typedef struct {
     uint16_t selectPin;
     GPIO_TypeDef* irqPort;
     uint16_t irqPin;
+    uint16_t rateKbps;
     uint8_t channel;
     uint8_t address[5];
 } Nrf24Config;

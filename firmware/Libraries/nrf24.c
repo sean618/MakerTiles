@@ -75,11 +75,19 @@ bool nrf24Listen(void) {
 bool initNrf24(const Nrf24Config* config) {
     radio = config;
     enable(GPIO_PIN_RESET);
-    uint8_t channel;
+    uint8_t channel, setup, rate;
+    switch (config->rateKbps) {
+    case 2000: rate = 1u << 3; break; // RF_DR_HIGH
+    case 1000: rate = 0; break;
+    case 250:  rate = 1u << 5; break; // RF_DR_LOW
+    default: return false;
+    }
+    const uint8_t rfSetup = rate | 0x06; // 0 dBm
     if (!writeReg(EN_AA, 0) || !writeReg(EN_RXADDR, 1) || !writeReg(SETUP_AW, 3) ||
         !writeReg(SETUP_RETR, 0) || !writeReg(RF_CH, config->channel) ||
         !command(RF_CH, NULL, &channel, 1) || channel != config->channel ||
-        !writeReg(RF_SETUP, 0x0e) || // 2 Mbit/s, 0 dBm
+        !writeReg(RF_SETUP, rfSetup) || !command(RF_SETUP, NULL, &setup, 1) ||
+        (setup & 0x2e) != rfSetup ||
         !command(WRITE_REGISTER | RX_ADDR_P0, config->address, NULL, 5) ||
         !command(WRITE_REGISTER | TX_ADDR, config->address, NULL, 5) ||
         !writeReg(RX_PW_P0, 32) || !nrf24Listen()) return false;

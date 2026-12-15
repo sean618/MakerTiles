@@ -39,8 +39,8 @@ format is incompatible with older wireless firmware. USB and ordinary
 wired tiles keep the existing MicroBus format.
 
 The controller alternates its slots with agent or join opportunities.
-A full turn lasts 1,500 µs. Its owner can send up to six 32-byte packets
-during the first 1,350 µs. The last 150 µs are reserved for turnaround
+At the default rate a full turn lasts 1,550 µs. Its owner can send up to six 32-byte packets
+during the first 1,400 µs. The last 150 µs are reserved for turnaround
 and clock error. Admission uses time remaining to the scheduled boundary,
 including SPI loading and time for queued packets to drain. A late start
 can shorten the burst. The driver refills the three-entry TX FIFO while CE
@@ -50,7 +50,7 @@ Only the lead packet synchronises the receiver, delivers acknowledgements
 and advances the slot schedule. Later packets have their own sequence
 numbers and CRCs. A receiver that misses the lead ignores the remainder.
 The normal cumulative ACK and retry logic recovers gaps. The radio has a
-six-packet window. The wired bus retains its four-packet window.
+six-packet window at the default rate. The wired bus retains its four-packet window.
 
 A controller data lead can grant a 750 µs reply when the scheduled
 agent has no known backlog. All listeners shorten that turn. Its owner
@@ -83,8 +83,8 @@ opportunity. Route 31 represents the control channel. An ordinary fragment
 uses two bytes for offset and total length, leaving 24 bytes for data.
 A 160-byte pixel block plus its six-byte FieldProtocol header needs seven
 transmissions before ACKs and retries. With a continuous stream to one
-agent, six packets per 2,250 µs cycle give a screen payload ceiling of
-`6 × 160 × 8 / (7 × 0.00225)`, or 488 kbit/s. This assumes every reply
+agent, six packets per 2,300 µs cycle give a screen payload ceiling of
+`6 × 160 × 8 / (7 × 0.00230)`, or 477 kbit/s. This assumes every reply
 is short, ignores join opportunities and allows a burst to span writes.
 
 For a hardware comparison use the Python daemon to stream 320 × 240
@@ -96,10 +96,10 @@ application throughput through the screen queue, excluding display scanout.
 
 ## Memory budget
 
-With Arm GCC 13.3.1, `-Os` and LTO the binary uses 28,328 of 32,768
+With Arm GCC 13.3.1, `-Os` and LTO the binary uses 28,732 of 32,768
 bytes. Both roles run from one image and reuse the same RAM. The linked
-image uses 6,384 bytes of static RAM plus 512 bytes reserved for heap and
-1,024 bytes for stack. That leaves 272 bytes outside the reservations.
+image uses 6,408 bytes of static RAM plus 512 bytes reserved for heap and
+1,024 bytes for stack. That leaves 248 bytes outside the reservations.
 Measure stack use with nested interrupts on hardware.
 
 Cube configures SPI and DMA. SPI1 samples DMA completion and hardware CRC
@@ -122,10 +122,28 @@ PB8/PA3/PA4, with radio CE on PA11, CSN on PC14 and IRQ on PA2.
   outstanding traffic and causes fresh discovery.
 
 Use one wireless board per wired bus and one controller within radio range.
-All boards currently share channel 42 and a fixed address. There is no
+All boards share a fixed address and default to channel 42. There is no
 pairing or network isolation. The small RAM profile allows two agents and
 16 remote tile routes total. Keep within those limits. The USB master has
 12 application TX credits and 14 physical TX buffers.
+
+## Testing radio settings
+
+Set `WirelessBuffers::rateKbps` and `channel` in
+[wirelessConfig.hpp](Core/Inc/wirelessConfig.hpp) and rebuild both ends.
+All wireless tiles must match. Rate and channel stay fixed until reflashed.
+The firmware accepts channels 2 through 80.
+
+| Rate (kbit/s) | Packets per full turn | Full turn (µs) | Short reply (µs) |
+| ---: | ---: | ---: | ---: |
+| 2000 (default) | 6 | 1550 | 750 |
+| 1000 | 6 | 2500 | 975 |
+| 250 | 2 | 3400 | 2000 |
+
+The 250 kbit/s profile needs a radio that supports that rate. It limits
+bursts to two packets to stay within the [nRF24L01+ TX timing limit](https://docs-be.nordicsemi.com/bundle/nRF24L01P_PS_v1.0/raw/resource/enus/nRF24L01P_PS_v1.0.pdf).
+Compare profiles at the same locations using the same workload. A nearby
+pair can establish throughput and timing but cannot establish range.
 
 ## Verification
 
@@ -151,9 +169,14 @@ hot-plug behaviour have been verified.
    with `WirelessBuffers::rxDelayUs`. Inspect `radioTiming` via SWD for TX
    burst completions, cumulative and peak duration in µs, guard overruns,
    controller window restarts, packet count, late starts skipped and full
-   bursts. The last three words contain the minimum gap, short ACK count
-   and minimum short ACK gap. Take differences of unsigned counters over
-   a test interval. Minima cover the entire run since boot.
+   bursts. The last four words contain the minimum gap, short ACK count,
+   minimum short ACK gap and packets read from the RX FIFO before MicroBus
+   validation. Take differences of unsigned counters over a test interval.
+   Minima cover the entire run since boot.
+   The controller's slot state counts assigned reply turns, missing or
+   invalid replies and extensions of the normal polling interval. A missed
+   turn can also mean the agent never heard its grant. Join opportunities
+   and passive listening are excluded from these counts.
    The signed minimum gap measures time from the RX mode command to the
    next scheduled boundary. Verify actual RF silence independently.
 3. Verify the agent's 50 us PS lead and 4 MHz SPI clock, then check tile
@@ -166,9 +189,19 @@ hot-plug behaviour have been verified.
 With no assigned agents, the controller listens for discovery requests.
 An unassigned agent retries with random backoff. A request opens a 500 ms
 discovery window. During normal communication the controller pauses after
-eight quiet slots, starting on a controller turn. It resumes at most 333
-slots later (499.5 ms on this board) to poll for agent data and maintain
-membership. Queued downlink traffic breaks the pause once the previous
+eight quiet slots, starting on a controller turn. A missed assigned reply
+during the quiet period following data traffic extends that period to
+24 slots (up to 37.2 ms at the default rate). Missing replies alone
+cannot renew the extension. A normal pause lasts 322 slots (499.1 ms).
+
+If the last assigned reply is still missing after the extension, the
+controller splits that pause. It waits 12, 24, 48 and 96 slots in turn,
+polling for eight slots after each wait. If all four polls go unanswered,
+it waits the remaining 110 slots. A successful final reply in a polling
+window ends the retry sequence. Data or a reported backlog restarts
+active scheduling. Ordinary idle polls cannot start a retry sequence.
+
+Queued downlink traffic breaks the pause once the previous
 schedule has expired. Unsolicited tile events can wait for the next poll.
 Both radios stay in receive mode between transmissions.
 
