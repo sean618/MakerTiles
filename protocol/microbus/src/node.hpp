@@ -50,7 +50,7 @@ namespace microbus {
 template <int MaxRxPacketEntries, int MaxTxPackets = 10, typename Packet = microbus::Packet>
 class Node {
     using PacketEntry = FrameEntry<Packet>;
-    static_assert(MaxTxPackets >= kSlidingWindowSize,
+    static_assert(MaxTxPackets >= Packet::window,
                   "node tx depth must cover the sliding window");
 public:
     // Exposed for the host test harness / application introspection.
@@ -121,11 +121,16 @@ public:
         processRx();
     }
 
-    void halfDuplexTransmit(Packet** txPacket) noexcept {
+    void receiveBurstPacket() noexcept {
+        quickProcessPrevRx(false, true);
+        processRx();
+    }
+
+    void halfDuplexTransmit(Packet** txPacket, bool ackOnly = false) noexcept {
         if (!initialised_) {
             return;
         }
-        prepareTx();
+        prepareTx(ackOnly);
         *txPacket = takeTxPacket();
     }
 
@@ -255,7 +260,7 @@ private:
     // Fast pass over the just-received packet: read the schedule and any ack
     // for us, validate, and check the data sequence number so we can ack it
     // immediately next slot. Defers the slower handling to processRx().
-    void quickProcessPrevRx(bool rxCrcError) noexcept {
+    void quickProcessPrevRx(bool rxCrcError, bool continuation = false) noexcept {
         if (!initialised_) {
             return;
         }
@@ -290,17 +295,20 @@ private:
             return;
         }
 
-        // Record the broadcast schedule even if this packet is not for us.
-        for (uint8_t i = 0; i < Packet::slots; ++i) {
-            nextTxNodeId_[i] = rxPacket->master.nextTxNodeId[i];
-        }
-
-        // Record any ack addressed to us, again regardless of dst.
-        if (nodeId != kUnallocatedNode) {
+        // Only the first packet of a burst carries scheduling and ACK state.
+        if (!continuation) {
+            // Record the broadcast schedule even if this packet is not for us.
             for (uint8_t i = 0; i < Packet::slots; ++i) {
-                if (rxPacket->master.nextTxNodeId[i] == nodeId) {
-                    savedRxAckValid_ = true;
-                    savedRxAck_ = rxPacket->master.nextTxNodeAckSeqNum[i];
+                nextTxNodeId_[i] = rxPacket->master.nextTxNodeId[i];
+            }
+
+            // Record any ack addressed to us, again regardless of dst.
+            if (nodeId != kUnallocatedNode) {
+                for (uint8_t i = 0; i < Packet::slots; ++i) {
+                    if (rxPacket->master.nextTxNodeId[i] == nodeId) {
+                        savedRxAckValid_ = true;
+                        savedRxAck_ = rxPacket->master.nextTxNodeAckSeqNum[i];
+                    }
                 }
             }
         }
@@ -387,7 +395,7 @@ private:
 
     // Decide what to queue for our next turn: a buffered data packet, an empty
     // keep-alive, or (when unjoined) a new-node request after a backoff.
-    void prepareTx() noexcept {
+    void prepareTx(bool ackOnly = false) noexcept {
         // If we still hold an un-sent data/join packet, keep trying to send it.
         if (nextTxPacket_) {
             const PacketType t = packetType(nextTxPacket_);
@@ -399,7 +407,7 @@ private:
         Packet* txPacket = nullptr;
 
         if (nodeId != kUnallocatedNode) {
-            if (!txEngine_.txBufferEmpty(kMasterNode)) {
+            if (!ackOnly && !txEngine_.txBufferEmpty(kMasterNode)) {
                 if (PacketEntry* entry = txEngine_.nextTxPacketForNode(kMasterNode)) {
                     entry->packet.node.ackSeqNum = txEngine_.expectedRxSeq(kMasterNode);
                     txPacket = &entry->packet;

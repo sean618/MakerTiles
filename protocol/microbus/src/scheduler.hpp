@@ -87,7 +87,7 @@ public:
 
     // Advance the published schedule by one slot, appending the newest owner.
     void updateAndCalcNextTxNodes(NodeId schedule[kMaxScheduledSlots],
-                                  uint8_t masterTxBufferLevel) noexcept {
+                                  uint8_t masterTxBufferLevel, bool paired = false) noexcept {
         if (numTxNodesScheduled == 1) {
             schedule[0] = scheduleNextNode(0);
             return;
@@ -107,7 +107,12 @@ public:
 
         // Fill the freed final slot. If the master isn't already due, force it
         // in so the next schedule actually gets transmitted.
-        if (masterAlreadyScheduled) {
+        if (paired) {
+            // A burst can consume the entire send window. Alternate owners
+            // so the reverse link can acknowledge it in the next turn.
+            const auto last = numTxNodesScheduled - 1;
+            schedule[last] = schedule[last - 1] == kMasterNode ? scheduleNextNode(0) : kMasterNode;
+        } else if (masterAlreadyScheduled) {
             schedule[numTxNodesScheduled - 1] = scheduleNextNode(masterTxBufferLevel);
         } else {
             schedule[numTxNodesScheduled - 1] = kMasterNode;
@@ -134,7 +139,8 @@ public:
 
 private:
     bool wasRecentlyScheduled(NodeId node) const noexcept {
-        for (uint8_t i = 0; i + 1 < kMaxSlotsBetweenAcks; ++i) {
+        // Newest entry is last. Ignore the oldest, which is due again.
+        for (uint8_t i = 1; i < kMaxSlotsBetweenAcks; ++i) {
             if (node == recentScheduled_[i]) {
                 return true;
             }

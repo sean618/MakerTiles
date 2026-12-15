@@ -72,19 +72,34 @@ public:
         return &nextRxEntry_->packet;
     }
 
-    uint8_t halfDuplexReceive(bool crcError) noexcept {
-        advanceSchedule();
+    uint8_t halfDuplexReceive(bool crcError, bool paired = false) noexcept {
+        advanceSchedule(paired);
         rxQuickProcessPrev(crcError);
         return rxProcess();
     }
 
-    uint8_t halfDuplexTransmit(Packet** txPacket) noexcept {
+    uint8_t halfDuplexTransmit(Packet** txPacket, bool paired = false) noexcept {
         const uint8_t freed = reapTimedOutNodes();
         txPrepareNext();
-        advanceSchedule();
+        advanceSchedule(paired);
         txQuickUpdatePacket();
         *txPacket = nextTxPacket_;
         return freed;
+    }
+
+    // Additional data packets share the first packet's schedule and ACK.
+    Packet* nextBurstPacket() noexcept {
+        auto* packet = txEngine_.nextTxDataPacket(1);
+        if (packet) {
+            ++stats_.txPackets;
+            ++stats_.txDataPackets;
+        }
+        return packet;
+    }
+
+    void receiveBurstPacket() noexcept {
+        rxQuickProcessPrev(false);
+        rxProcess(true);
     }
 
     // ---- time (timer thread) ---------------------------------------------
@@ -178,6 +193,8 @@ public:
         nwManager_.clearUnjoinedNodes(bitfield);
     }
 
+    uint64_t txWindowRestarts() const noexcept { return stats_.txWindowRestarts; }
+
     // Buffered tx packets to a given node. Used by tests.
     uint8_t txBufferedFor(NodeId nodeId) noexcept {
         return txEngine_.bufferedCount(nodeId);
@@ -196,7 +213,7 @@ public:
 private:
     // ---- schedule ---------------------------------------------------------
 
-    void advanceSchedule() noexcept {
+    void advanceSchedule(bool paired = false) noexcept {
         if (resetCyclesRemaining_ > 0) {
             currentTxNode = kMasterNode;
             for (uint8_t i = 1; i < scheduler_.numTxNodesScheduled + 1; ++i) {
@@ -207,7 +224,7 @@ private:
 
         currentTxNode = nextTxNodeId_[0];
         const uint8_t txBufferLevel = txEngine_.totalBuffered();
-        scheduler_.updateAndCalcNextTxNodes(nextTxNodeId_.data(), txBufferLevel);
+        scheduler_.updateAndCalcNextTxNodes(nextTxNodeId_.data(), txBufferLevel, paired);
     }
 
     // ---- receive path -----------------------------------------------------
@@ -273,10 +290,11 @@ private:
 
     // Slower handling of the validated packet: apply acks, store data, admit
     // new nodes. Returns tx packets freed by acks.
-    uint8_t rxProcess() noexcept {
+    uint8_t rxProcess(bool continuation = false) noexcept {
         if (ackSource_ != kInvalidNode) {
             const auto src = ackSource_;
             ackSource_ = kInvalidNode;
+            if (continuation) return 0;
             return txEngine_.applyAck(src, savedAck_, &stats_.txWindowRestarts);
         }
         if (!validRxPacket_) {
@@ -299,14 +317,18 @@ private:
         switch (type) {
             case PacketType::NodeEmpty: {
                 const NodeId src = rxPacket->node.srcNodeId;
+                // The last data packet still counts itself until acknowledged.
+                // An empty reply can be the first report of a drained queue.
+                if (rxPacket->node.bufferLevel == 0) scheduler_.updateNodeTxBufferLevel(src, 0);
                 numTxFreed += txEngine_.applyAck(src, rxPacket->node.ackSeqNum,
                                                  &stats_.txWindowRestarts);
                 break;
             }
             case PacketType::NodeData: {
                 const NodeId src = rxPacket->node.srcNodeId;
-                numTxFreed += txEngine_.applyAck(src, rxPacket->node.ackSeqNum,
-                                                 &stats_.txWindowRestarts);
+                if (!continuation)
+                    numTxFreed += txEngine_.applyAck(src, rxPacket->node.ackSeqNum,
+                                                     &stats_.txWindowRestarts);
                 if (validRxSeqNum_) {
                     MB_ASSERT(dataSize(rxPacket) > 0, "node data packet with zero size");
                     scheduler_.updateNodeTxBufferLevel(src, rxPacket->node.bufferLevel);
@@ -433,7 +455,7 @@ private:
     uint8_t savedAck_ = kNoSeq;
     MasterScheduler scheduler_{};
     NetworkManager nwManager_{};
-    static_assert(TxEntries >= kSlidingWindowSize);
+    static_assert(TxEntries >= Packet::window);
     MasterTxEngine<kMaxNodes, TxEntries, Packet> txEngine_{};
     NodeStats stats_{};
 

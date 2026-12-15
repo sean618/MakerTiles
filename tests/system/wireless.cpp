@@ -58,7 +58,7 @@ struct WirelessSim : RealMicrobusSim {
     Detector detector[3];
     SimNode tiles[6]{};
     MicrobusNodeInterface interfaces[6]{};
-    uint32_t time = 0;
+    uint32_t time = 0, nextRadio = 0;
 
     const char* name() const override { return "WIRELESS"; }
     void initNetwork(const bool active[]) override {
@@ -76,28 +76,45 @@ struct WirelessSim : RealMicrobusSim {
     fp::ConnectedNodesFn connectedNodesFn() override {
         return [this](uint8_t (&mask)[kMaxNodes / 8]) { port.net.connected(mask); };
     }
-    void radio() {
+    void radio(uint32_t boundary) {
         Payload out{}, reply{};
-        bool sending = bridge.beginRadio(out, time);
+        bool sending = bridge.beginRadio(out, boundary);
         transmissions += sending;
         unsigned replies = 0;
+        Board* sender = nullptr;
         for (auto* board : {&left, &right}) {
             if (board->role() != Role::Agent) continue;
             Payload tx{};
-            if (board->beginRadio(tx, time)) {
+            if (board->beginRadio(tx, boundary)) {
                 ++uplinks;
                 // Only an unsolicited wake request can contend with the master.
                 if (sending) {
-                    assert((tx[0] & 15) == uint8_t(PacketType::NewNodeRequest));
+                    assert(compact::type(tx) == PacketType::NewNodeRequest);
                     continue;
                 }
+                sender = board;
                 reply = tx;
                 ++replies;
             } else {
-                board->receiveRadio(sending ? &out : nullptr, time);
+                board->receiveRadio(sending ? &out : nullptr, boundary);
             }
         }
-        if (!sending) bridge.receiveRadio(replies == 1 ? &reply : nullptr, time);
+        if (!sending) bridge.receiveRadio(replies == 1 ? &reply : nullptr, boundary);
+        if (sending) {
+            while (bridge.nextBurstPacket(out)) {
+                ++transmissions;
+                for (auto* board : {&left, &right}) {
+                    board->service();
+                    board->receiveRadio(&out, boundary);
+                }
+            }
+        } else if (replies == 1) {
+            while (sender->nextBurstPacket(reply)) {
+                ++uplinks;
+                bridge.service();
+                bridge.receiveRadio(&reply, boundary);
+            }
+        }
     }
     void step(System& sys, bool[]) override {
         time += 500;
@@ -109,7 +126,13 @@ struct WirelessSim : RealMicrobusSim {
         auto freed = bridge.role() == Role::Controller
             ? spi(master, tiles[1], bridge.controller().wired) : spi(master, tiles[1]);
         if (bridge.role() == Role::Controller) {
-            if (time % BoardFrame::slotUs == 0) radio();
+            // SPI advances in 500 us steps. Run RF at its own boundaries
+            // even when the two periods have no integer ratio.
+            if (!nextRadio) nextRadio = time;
+            while (int32_t(time - nextRadio) >= 0) {
+                radio(nextRadio);
+                nextRadio += bridge.remainingUs(nextRadio);
+            }
             if (left.role() == Role::Agent && valid(left.agent().radio.nodeId)) spi(left.agent().wired, tiles[2], tiles[3]);
             if (right.role() == Role::Agent && valid(right.agent().radio.nodeId)) spi(right.agent().wired, tiles[4], tiles[5]);
         }
@@ -155,6 +178,205 @@ void batteryTest() {
     assert(power.wakes == 1 && !power.poll(20503));
 }
 
+void compactRadioTest() {
+    BoardFrame packet{}, decoded{};
+    Payload bytes{};
+    setVersionAndType(&packet, PacketType::MasterData);
+    packet.master.dstNodeId = 2;
+    packet.master.wirelessDstNodeId = WirelessBuffers::routes;
+    packet.txSeqNum = 254;
+    setDataSize(&packet, BoardFrame::capacity);
+    for (unsigned i = 0; i < packet.capacity; ++i) packet.master.data[i] = i;
+    // Exhaust all combinations, including repeated owners and join slots.
+    const NodeId owners[] = {kMasterNode, 1, 2, kUnallocatedNode};
+    for (unsigned schedule = 0; schedule < 256; ++schedule) {
+        for (unsigned i = 0; i < packet.slots; ++i) {
+            const auto owner = owners[(schedule >> (i * 2)) & 3];
+            packet.master.nextTxNodeId[i] = owner;
+            packet.master.nextTxNodeAckSeqNum[i] = owner == 1 ? 254 : owner == 2 ? 0 : kNoSeq;
+        }
+        encode(bytes, packet);
+        assert(bytes[3] == schedule);
+        assert(!decode(decoded, &bytes, false));
+        assert(decode(decoded, &bytes, true));
+        assert(decoded.txSeqNum == 254 && dataSize(&decoded) == packet.capacity);
+        assert(!std::memcmp(&packet.master, &decoded.master, sizeof(packet.master)));
+    }
+    auto invalid = bytes;
+    invalid[0] |= 31;
+    assert(!decode(decoded, &invalid, true));
+    invalid = bytes;
+    invalid[2] &= ~compact::lead;
+    assert(!decode(decoded, &invalid, true));
+    invalid = bytes;
+    compact::grantShortReply(invalid);
+    assert(compact::shortReply(invalid) && decode(decoded, &invalid, true));
+    assert(decoded.master.dstNodeId == 2);
+    invalid[2] &= ~compact::lead;
+    assert(!compact::unpack(decoded, invalid, true, true));
+    assert(!decode(decoded, &invalid, true));
+
+    packet = {};
+    setVersionAndType(&packet, PacketType::NodeData);
+    packet.node.srcNodeId = 1;
+    packet.node.srcWirelessNodeId = control;
+    packet.node.ackSeqNum = 254;
+    packet.node.bufferLevel = 4;
+    setDataSize(&packet, Change::length);
+    std::memset(packet.node.data, 42, Change::length);
+    encode(bytes, packet);
+    assert(!decode(decoded, &bytes, true));
+    assert(decode(decoded, &bytes, false));
+    assert(!std::memcmp(&packet.node, &decoded.node, sizeof(packet.node)));
+    assert(dataSize(&decoded) == Change::length);
+
+    // A continuation cannot masquerade as a lead or change direction.
+    compact::pack(bytes, packet, true);
+    assert(!decode(decoded, &bytes, false));
+    assert(!compact::unpack(decoded, bytes, true, true));
+    assert(compact::unpack(decoded, bytes, false, true));
+    assert(decoded.node.srcNodeId == 1 && decoded.node.srcWirelessNodeId == control);
+    assert(!std::memcmp(packet.node.data, decoded.node.data, Change::length));
+    bytes[0] = uint8_t(PacketType::NodeEmpty) << 5;
+    assert(!compact::unpack(decoded, bytes, false, true));
+}
+
+// Isolate half-duplex scheduling from the wired buses and daemon. Use the
+// board's actual radio profile, including passive discovery and idle pauses.
+void radioSchedulingTest() {
+    using Profile = WirelessBuffers;
+    Board controller, peer;
+    controller.select(Role::Controller, 100);
+    peer.select(Role::Agent, 101);
+    auto& master = controller.controller().radio;
+    auto& agent = peer.agent().radio;
+    unsigned tick = 0;
+    uint32_t next = 0;
+    bool dropReply = false;
+    auto step = [&] {
+        Payload down{}, up{};
+        ++tick;
+        const auto boundary = next;
+        const bool sending = controller.beginRadio(down, boundary);
+        next += controller.remainingUs(boundary);
+        const bool replying = peer.radioDue(boundary) && peer.beginRadio(up, boundary);
+        if (!sending) {
+            const bool drop = replying && dropReply && compact::type(up) == PacketType::NodeData;
+            if (drop) dropReply = false;
+            controller.receiveRadio(replying && !drop ? &up : nullptr, boundary);
+        }
+        if (!replying) peer.receiveRadio(sending ? &down : nullptr, boundary);
+    };
+    while (tick < 5000) step();
+    assert(valid(agent.nodeId));
+
+    // Lose one response. The empty ACK while waiting to retry must keep
+    // the controller awake, even when the request itself has been ACKed.
+    for (unsigned request = 0; request < 32; ++request) {
+        const auto start = tick;
+        auto* data = master.allocateTxPacket();
+        assert(data);
+        *data = request;
+        master.submitTxPacket(agent.nodeId, 1, 2);
+        while (!agent.peekRxPacket() && tick - start < 32) step();
+        assert(agent.peekRxPacket() && agent.peekRxPacket()->master.data[0] == request);
+        agent.popRxData();
+        for (int i = 0; i < 3; ++i) step();
+        auto* reply = agent.allocateTxPacket();
+        assert(reply);
+        *reply = request;
+        agent.submitTxPacket(0, 1, 2);
+        dropReply = request == 15;
+        while (!master.peekRxPacket() && tick - start < 64) step();
+        assert(!dropReply && master.peekRxPacket() && master.peekRxPacket()->node.data[0] == request);
+        master.popRxData();
+        for (int i = 0; i < 3; ++i) step();
+    }
+
+    // Lose a lead and then a middle packet. Drain between arrivals as
+    // on the board. Ensure retries never publish duplicate or stale data.
+    constexpr unsigned slots = 10000;
+    unsigned sent = 0, delivered = 0, lost = 0, shortTurns = 0;
+    bool queued = false, advertised = false, recovered = false, missed = false;
+    for (unsigned i = 0; i < slots; ++i) {
+        while (master.txBufferedFor(agent.nodeId) < Profile::radioMasterTx) {
+            auto* data = master.allocateTxPacket();
+            assert(data);
+            std::memset(data, uint8_t(sent++), BoardFrame::capacity);
+            master.submitTxPacket(agent.nodeId, BoardFrame::capacity, 2);
+        }
+        Payload down{}, up{};
+        ++tick;
+        const auto boundary = next;
+        const bool sending = controller.beginRadio(down, boundary);
+        next += controller.remainingUs(boundary);
+        const bool replying = peer.radioDue(boundary) && peer.beginRadio(up, boundary);
+        assert(!sending || !replying);
+        if (missed) {
+            assert(!replying);
+            missed = false;
+        }
+        if (!sending) {
+            if (next - boundary == Profile::ackSlotUs) {
+                ++shortTurns;
+                if (replying) {
+                    assert(peer.remainingUs(boundary) == int32_t(Profile::ackSlotUs));
+                    const auto cutoff = next - Profile::guardUs - Profile::ackBudgetUs;
+                    assert(peer.canTransmit(cutoff - 1, Profile::ackBudgetUs));
+                    assert(!peer.canTransmit(cutoff, Profile::ackBudgetUs));
+                    assert(compact::type(up) == PacketType::NodeEmpty);
+                    assert(!peer.hasBurstCapacity());
+                    if (queued && !recovered) {
+                        assert(up[4] == 1);
+                        advertised = true;
+                    }
+                }
+            } else if (replying && compact::type(up) == PacketType::NodeData) {
+                assert(advertised && next - boundary == BoardFrame::slotUs);
+            }
+            controller.receiveRadio(replying ? &up : nullptr, boundary);
+            if (auto* p = master.peekRxPacket()) {
+                assert(advertised && !recovered && p->node.data[0] == 77);
+                master.popRxData();
+                recovered = true;
+            }
+            continue;
+        }
+        if (i > 500 && !queued && compact::shortReply(down)) {
+            // A reply becomes available after the controller chose a short turn.
+            auto* reply = agent.allocateTxPacket();
+            assert(reply);
+            *reply = 77;
+            agent.submitTxPacket(0, 1, 2);
+            queued = true;
+        }
+        const auto cutoff = boundary + BoardFrame::slotUs - Profile::guardUs - Profile::firstPacketUs;
+        assert(controller.canTransmit(cutoff - 1, Profile::firstPacketUs));
+        assert(!controller.canTransmit(cutoff, Profile::firstPacketUs));
+        unsigned index = 0;
+        do {
+            assert(index < Profile::burstPackets);
+            assert(bool(down[2] & compact::lead) == (index == 0));
+            if (i > 100 && lost < 2 && index == lost &&
+                (lost == 0 ? compact::shortReply(down) : i > 200)) {
+                missed = lost == 0;
+                ++lost;
+            } else {
+                peer.receiveRadio(&down, boundary + index * Profile::packetUs);
+            }
+            if (auto* packet = agent.peekRxPacket()) {
+                assert(packet->master.data[0] == uint8_t(delivered));
+                ++delivered;
+                agent.popRxData();
+            }
+            ++index;
+        } while (controller.nextBurstPacket(down));
+    }
+    std::printf("Radio downlink deliveries in %u slots: %u\n", slots, delivered);
+    assert(shortTurns > slots * 4 / 10 && recovered);
+    assert(lost == 2 && delivered >= slots * Profile::burstPackets * 42 / 100);
+}
+
 void idleTest() {
     WirelessSim sim;
     sim.exposeAgents = true;
@@ -180,8 +402,8 @@ void idleTest() {
     sys.daemon.updateConnectedBoards();
     // Send a real FieldProtocol command immediately after a long pause starts.
     auto& slot = sim.bridge.controller().slot;
-    for (unsigned n = 0; n < 3000 && slot.pause < 480; ++n) pump(1);
-    assert(slot.pause >= 480);
+    for (unsigned n = 0; n < 3000 && slot.pause < slot.pauseSlots - 20; ++n) pump(1);
+    assert(slot.pause >= slot.pauseSlots - 20);
     const auto start = sim.time;
     uint32_t seconds = 60;
     sys.daemon.setFields(sim.port.net.find(502), 0, 1, reinterpret_cast<uint8_t*>(&seconds), 4);
@@ -249,6 +471,8 @@ static void membershipCapacityTest() {
 void testWirelessSystem() {
     membershipCapacityTest();
     batteryTest();
+    compactRadioTest();
+    radioSchedulingTest();
     idleTest();
     Packet probe{};
     setVersionAndType(&probe, PacketType::NodeEmpty);
@@ -282,11 +506,21 @@ void testWirelessSystem() {
     board.resetRadio(start);
     assert(board.radioDue(start));
     assert(!board.beginRadio(out, start));
-    assert(!board.radioDue(499));
-    assert(board.radioDue(500));
-    assert(!board.beginRadio(out, 3500));
-    assert(!board.radioDue(3501));
-    assert(board.radioDue(4500));
+    constexpr uint32_t due = start + BoardFrame::slotUs;
+    // Test admission across timer rollover, including the final guard.
+    const auto lastRefill = due - WirelessBuffers::guardUs - WirelessBuffers::fifoDrainUs;
+    assert(board.canTransmit(lastRefill - 1, WirelessBuffers::fifoDrainUs));
+    assert(!board.canTransmit(lastRefill, WirelessBuffers::fifoDrainUs));
+    constexpr auto running = WirelessBuffers::runningDrainUs;
+    const auto cutoff = due - WirelessBuffers::guardUs - running;
+    assert(board.canTransmit(cutoff - 1, running));
+    assert(!board.canTransmit(cutoff, running));
+    assert(!board.canTransmit(due - WirelessBuffers::guardUs, 0));
+    assert(!board.radioDue(due - 1));
+    assert(board.radioDue(due));
+    assert(!board.beginRadio(out, due + 4 * BoardFrame::slotUs));
+    assert(!board.radioDue(due + 4 * BoardFrame::slotUs + 1));
+    assert(board.radioDue(due + 5 * BoardFrame::slotUs));
     board.select(d.observe(1100000, false, false), 123);
     assert(board.role() == Role::Agent && board.agent().radio.nodeId == kUnallocatedNode);
 

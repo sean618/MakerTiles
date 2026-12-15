@@ -3,27 +3,40 @@
 #pragma once
 
 #include "microbus/src/microbus.hpp"
+#include "microbus/src/compact_radio.hpp"
+#include <type_traits>
 
 namespace microbus::wireless {
 
 using RadioFrame = Frame<32, 500, 4>;
 using Payload = std::array<uint8_t, 32>;
 
+template<typename F>
+inline constexpr bool compactRadio = std::is_same_v<F, CompactRadioFrame<F::slotUs, F::window>>;
+
 // Fixed-length radio payload. The radio supplies CRC outside these 32 bytes.
 // Empty frames can point to short DMA stubs, so never read their trailing bytes.
 template <typename F>
 void encode(Payload& bytes, const F& frame) {
-    static_assert(sizeof(F) - kCrcBytes == 32);
-    bytes.fill(0);
-    std::memcpy(bytes.data(), &frame, 32 - F::capacity + dataSize(&frame));
+    if constexpr (compactRadio<F>) {
+        compact::pack(bytes, frame);
+    } else {
+        static_assert(sizeof(F) - kCrcBytes == 32);
+        bytes.fill(0);
+        std::memcpy(bytes.data(), &frame, 32 - F::capacity + dataSize(&frame));
+    }
 }
 
 template <typename F>
 bool decode(F& frame, const Payload* bytes, bool fromMaster) {
-    static_assert(sizeof(F) - kCrcBytes == 32);
     frame = {};
     if (!bytes) return false;
-    std::memcpy(&frame, bytes->data(), 32);
+    if constexpr (compactRadio<F>) {
+        if (!compact::unpack(frame, *bytes, fromMaster)) return false;
+    } else {
+        static_assert(sizeof(F) - kCrcBytes == 32);
+        std::memcpy(&frame, bytes->data(), 32);
+    }
     const auto n = dataSize(&frame);
     if (protocolVersion(&frame) != kProtocolVersion || n > F::capacity) return false;
     switch (packetType(&frame)) {
@@ -54,18 +67,21 @@ struct ControllerSlot {
     // Only the wireless board enables passive operation. Pause on a master
     // turn so the first frame after silence always carries a fresh schedule.
     uint16_t quiet = 0, pause = 0;
-    static constexpr unsigned quietSlots = 8, pauseSlots = 500;
+    // Keep the passive poll interval at or below 500 ms for longer slots.
+    static constexpr unsigned quietSlots = 8;
+    static constexpr unsigned pauseSlots = std::min(500u, unsigned(500000 / F::slotUs));
+    static_assert(pauseSlots > F::slots + 1);
     static_assert(2 * pauseSlots * F::slotUs < nodeTimeout(F::slotUs));
     void activity() { quiet = pause = 0; }
     template <int N, int T, unsigned Slots>
-    bool begin(Master<N, F, T, Slots>& master, Payload& bytes) {
+    bool begin(Master<N, F, T, Slots>& master, Payload& bytes, uint32_t duration = F::slotUs) {
         listening = passive && !discoveryUs && !master.numActiveNodes();
         if (listening) {
             activity();
             return false;
         }
-        discoveryUs = discoveryUs > F::slotUs ? discoveryUs - F::slotUs : 0;
-        master.updateTimeUs(F::slotUs);
+        discoveryUs = discoveryUs > duration ? discoveryUs - duration : 0;
+        master.updateTimeUs(duration);
         if (passive) {
             // Let the last advertised schedule expire before restarting.
             // Downlink work then interrupts the idle wait immediately.
@@ -86,25 +102,28 @@ struct ControllerSlot {
         }
         if (master.currentTxNode != kMasterNode) return false;
         F* tx = nullptr;
-        master.halfDuplexTransmit(&tx);
+        master.halfDuplexTransmit(&tx, compactRadio<F>);
         if (packetType(tx) != PacketType::MasterEmpty) activity();
         encode(bytes, *tx);
         return true;
     }
     template <int N, int T, unsigned Slots>
-    void receive(Master<N, F, T, Slots>& master, const Payload* bytes) {
+    bool receive(Master<N, F, T, Slots>& master, const Payload* bytes) {
         auto* p = master.rxBuffer();
         if (listening) {
             if (decode(*p, bytes, false) && packetType(p) == PacketType::NewNodeRequest)
                 discoveryUs = 500000;
-            return;
+            return false;
         }
         const bool ok = decode(*p, bytes, false) &&
             (packetType(p) == PacketType::NewNodeRequest
                 ? master.currentTxNode == kUnallocatedNode
                 : master.currentTxNode == p->node.srcNodeId);
-        if (ok && packetType(p) != PacketType::NodeEmpty) activity();
-        master.halfDuplexReceive(!ok);
+        // An ACK can carry a nonzero backlog while the sender waits for
+        // its retransmit window. Keep scheduling until that work drains.
+        if (ok && (packetType(p) != PacketType::NodeEmpty || p->node.bufferLevel != 0)) activity();
+        master.halfDuplexReceive(!ok, compactRadio<F>);
+        return ok;
     }
 };
 
@@ -133,15 +152,16 @@ public:
     uint32_t nextBoundaryUs() const { return next_; }
 
     template <int N, int T>
-    bool begin(Node<N, T, F>& node, Payload& bytes, uint32_t nowUs) {
-        node.updateTimeUs(F::slotUs);
+    bool begin(Node<N, T, F>& node, Payload& bytes, uint32_t nowUs,
+               uint32_t duration = F::slotUs, bool granted = true) {
+        node.updateTimeUs(duration);
         const int32_t late = static_cast<int32_t>(nowUs - next_);
         if (late > static_cast<int32_t>(F::slotUs / 10) ||
             late < -static_cast<int32_t>(F::slotUs / 10)) remaining_ = 0;
-        next_ = nowUs + F::slotUs;
+        next_ = nowUs + duration;
         const bool scheduled = node.isTxSlot();
         if (uid_ && node.nodeId == kUnallocatedNode) {
-            quietUs_ += F::slotUs;
+            quietUs_ += duration;
             if (!remaining_ && quietUs_ >= delayUs_) {
                 F request{};
                 makeNewNodeRequest(&request, uid_);
@@ -152,16 +172,16 @@ public:
         }
         if (!remaining_) return false;
         --remaining_;
-        if (!scheduled) return false;
+        if (!scheduled || !granted) return false;
         F* tx = nullptr;
-        node.halfDuplexTransmit(&tx);
+        node.halfDuplexTransmit(&tx, duration < F::slotUs);
         if (!tx) return false;
         encode(bytes, *tx);
         return true;
     }
 
     template <int N, int T>
-    void receive(Node<N, T, F>& node, const Payload* bytes, uint32_t boundaryUs) {
+    bool receive(Node<N, T, F>& node, const Payload* bytes, uint32_t boundaryUs) {
         auto* p = node.rxBuffer();
         const bool ok = decode(*p, bytes, true);
         if (ok) {
@@ -175,6 +195,7 @@ public:
             remaining_ = F::slots + 1;
         }
         node.halfDuplexReceive(!ok);
+        return ok;
     }
 };
 

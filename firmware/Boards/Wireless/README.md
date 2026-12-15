@@ -32,12 +32,74 @@ It exposes the tiles through FieldProtocol and hides the bridge itself.
   `Core/Inc/wirelessConfig.hpp`. Microbus handles ACKs and retries on
   both links. The radio's automatic ACK and retry features are disabled.
 
+## Radio framing
+
+Update the controller and all agents together. The 2 Mbit/s compact radio
+format is incompatible with older wireless firmware. USB and ordinary
+wired tiles keep the existing MicroBus format.
+
+The controller alternates its slots with agent or join opportunities.
+A full turn lasts 1,500 µs. Its owner can send up to six 32-byte packets
+during the first 1,350 µs. The last 150 µs are reserved for turnaround
+and clock error. Admission uses time remaining to the scheduled boundary,
+including SPI loading and time for queued packets to drain. A late start
+can shorten the burst. The driver refills the three-entry TX FIFO while CE
+is high and returns to receive mode when it drains.
+
+Only the lead packet synchronises the receiver, delivers acknowledgements
+and advances the slot schedule. Later packets have their own sequence
+numbers and CRCs. A receiver that misses the lead ignores the remainder.
+The normal cumulative ACK and retry logic recovers gaps. The radio has a
+six-packet window. The wired bus retains its four-packet window.
+
+A controller data lead can grant a 750 µs reply when the scheduled
+agent has no known backlog. All listeners shorten that turn. Its owner
+sends one ACK with its current queue depth, even if new data has arrived
+since the grant. A nonzero depth requests a full turn on the next
+opportunity for that agent. An agent missing the lead skips its scheduled
+reply. Join opportunities and replies to empty polls stay full length.
+
+The controller prepares radio fragments between wired PS service windows.
+With one agent it can stage two extra fragments in the eight-entry queue.
+The transmit window still limits unacknowledged packets to six.
+
+| Byte | Controller | Agent |
+| --- | --- | --- |
+| 0 | Packet type in bits 7–5, size in bits 4–0 | Same |
+| 1 | Sequence number | Same |
+| 2 | Agent ID in bits 7–6, lead flag in bit 5, local route in bits 4–0 | Same |
+| 3 | Four two-bit slot owners, earliest in bits 1–0 | ACK |
+| 4 | ACK for agent 1 | Queue depth |
+| 5 | ACK for agent 2 | Reserved |
+| 6–31 | Up to 26 bytes | Up to 26 bytes |
+
+In a controller data lead only, address codes 00 and 11 select destinations
+1 and 2 with a short reply turn. Codes 01 and 10 select destinations 1 and
+2 with a full reply turn. The previously announced schedule determines who
+replies, independently of the data destination.
+
+Slot owners 0, 1, 2 and 3 mean controller, agent 1, agent 2 and join
+opportunity. Route 31 represents the control channel. An ordinary fragment
+uses two bytes for offset and total length, leaving 24 bytes for data.
+A 160-byte pixel block plus its six-byte FieldProtocol header needs seven
+transmissions before ACKs and retries. With a continuous stream to one
+agent, six packets per 2,250 µs cycle give a screen payload ceiling of
+`6 × 160 × 8 / (7 × 0.00225)`, or 488 kbit/s. This assumes every reply
+is short, ignores join opportunities and allows a burst to span writes.
+
+For a hardware comparison use the Python daemon to stream 320 × 240
+RGB565 pixels in 80-pixel writes. Time from the start command through
+the stop command and a read confirming the screen command queue is
+empty. Expect 962 writes per frame. Divide 1,228,800 bits per frame by
+elapsed seconds and check the USB, SPI and radio counters. This measures
+application throughput through the screen queue, excluding display scanout.
+
 ## Memory budget
 
-With Arm GCC 13.3.1, `-Os` and LTO the binary uses 25,928 of 32,768
+With Arm GCC 13.3.1, `-Os` and LTO the binary uses 28,328 of 32,768
 bytes. Both roles run from one image and reuse the same RAM. The linked
-image uses 6,208 bytes of static RAM plus 512 bytes reserved for heap and
-1,024 bytes for stack. That leaves 448 bytes outside the reservations.
+image uses 6,384 bytes of static RAM plus 512 bytes reserved for heap and
+1,024 bytes for stack. That leaves 272 bytes outside the reservations.
 Measure stack use with nested interrupts on hardware.
 
 Cube configures SPI and DMA. SPI1 samples DMA completion and hardware CRC
@@ -84,9 +146,16 @@ hot-plug behaviour have been verified.
 1. Confirm a wired master produces PS and 96 words of 16 bits per packet.
    Verify the listening board receives CRC-valid packets and only drives
    MISO during its scheduled replies.
-2. Check SPI2 configuration and the 32-byte RF payload at 1 Mbit/s. Measure
-   controller slot start to agent RX IRQ. The initial estimate is 510 us in
-   a 1 ms slot. Adjust the timestamp correction for measured latency.
+2. Check SPI2 configuration and the 32-byte RF payload at 2 Mbit/s. Measure
+   controller slot start to agent RX IRQ. The firmware estimates this delay
+   with `WirelessBuffers::rxDelayUs`. Inspect `radioTiming` via SWD for TX
+   burst completions, cumulative and peak duration in µs, guard overruns,
+   controller window restarts, packet count, late starts skipped and full
+   bursts. The last three words contain the minimum gap, short ACK count
+   and minimum short ACK gap. Take differences of unsigned counters over
+   a test interval. Minima cover the entire run since boot.
+   The signed minimum gap measures time from the RX mode command to the
+   next scheduled boundary. Verify actual RF silence independently.
 3. Verify the agent's 50 us PS lead and 4 MHz SPI clock, then check tile
    discovery, simultaneous traffic, outages and reconnects. Measure stack
    high-water use with interrupts active. Linker reservations alone cannot
@@ -97,8 +166,8 @@ hot-plug behaviour have been verified.
 With no assigned agents, the controller listens for discovery requests.
 An unassigned agent retries with random backoff. A request opens a 500 ms
 discovery window. During normal communication the controller pauses after
-eight quiet slots, starting on a controller turn. It resumes at most 500
-slots later (500 ms on this board) to poll for agent data and maintain
+eight quiet slots, starting on a controller turn. It resumes at most 333
+slots later (499.5 ms on this board) to poll for agent data and maintain
 membership. Queued downlink traffic breaks the pause once the previous
 schedule has expired. Unsolicited tile events can wait for the next poll.
 Both radios stay in receive mode between transmissions.

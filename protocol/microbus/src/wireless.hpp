@@ -121,6 +121,7 @@ struct DefaultBuffers {
 
 template <typename F = RadioFrame, typename Buffers = DefaultBuffers>
 class Agent {
+    static_assert(!compactRadio<F> || Buffers::routes < compact::controlRoute);
     static constexpr NodeId slots = Buffers::routes + 1;
     static bool localId(NodeId id) { return id > 0 && id < slots; }
     struct Local {
@@ -208,6 +209,7 @@ public:
 template <unsigned MaxAgents = 4, typename F = RadioFrame, unsigned Depth = 2,
           typename Buffers = DefaultBuffers>
 class Controller {
+    static_assert(!compactRadio<F> || (MaxAgents <= 2 && Buffers::routes < compact::controlRoute));
     static_assert(MaxAgents > 0 && MaxAgents < kMaxNodes && Depth > 0);
     struct Peer {
         NodeId id = 0;
@@ -328,8 +330,26 @@ public:
         wired.init(uid);
         radio.init(F::slots, &members, MaxAgents);
     }
-    bool beginRadio(Payload& out) {
-        return slot.begin(radio, out);
+    bool beginRadio(Payload& out, uint32_t duration = F::slotUs) {
+        return slot.begin(radio, out, duration);
+    }
+    // Only foreground-owned state. The wired PS interrupt cannot touch
+    // these queues. Keep preparing fragments between wired service windows
+    // so even a short ACK turn can replenish the radio transmit window.
+    void stageDownlink() {
+        for (unsigned i = 0; i < MaxAgents; ++i) {
+            auto& peer = peers_[(first_ + i) % MaxAgents];
+            if (!peer.id || members.peers[peer.id].generation != peer.generation) continue;
+            if (auto* m = peer.down.front()) {
+                // A single agent can use spare entries to stage the start
+                // of the next window. TxEngine still limits packets in flight.
+                const auto limit = compactRadio<F> && radio.numActiveNodes() == 1
+                    ? Buffers::radioMasterTx : F::window;
+                if (!m->size || (radio.txBufferedFor(peer.id) < limit &&
+                                 m->template sendFragment<F>(radio, peer.id)))
+                    peer.down.pop();
+            }
+        }
     }
     void service() {
         reconcile();
@@ -348,14 +368,10 @@ public:
             }
         }
         first_ = (first_ + 1) % MaxAgents;
+        stageDownlink();
         for (unsigned i = 0; i < MaxAgents; ++i) {
             auto& peer = peers_[(first_ + i) % MaxAgents];
             if (!peer.id) continue;
-            if (auto* m = peer.down.front()) {
-                if (!m->size || (radio.txBufferedFor(peer.id) < kSlidingWindowSize &&
-                                 m->template sendFragment<F>(radio, peer.id)))
-                    peer.down.pop();
-            }
             if (peer.up.complete()) {
                 auto id = lookup(peer.id, peer.up.route);
                 if (id && routes_[id].binding.ready &&

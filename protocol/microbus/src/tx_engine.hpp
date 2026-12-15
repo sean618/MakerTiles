@@ -62,8 +62,8 @@ struct TxWindow {
     }
 
     // The largest position the window may stream to before pausing.
-    uint8_t windowEnd() const noexcept {
-        return wrapAdd(start, kSlidingWindowSize, kSeqModulus);
+    uint8_t windowEnd(uint8_t limit = kSlidingWindowSize) const noexcept {
+        return wrapAdd(start, limit, kSeqModulus);
     }
 
     uint8_t prevStart() const noexcept {
@@ -111,14 +111,14 @@ public:
 
     // Sequence number to send next, or kNoSeq when there is nothing to send
     // right now (empty, paused, or we've hit the window edge).
-    uint8_t nextTxSeq(NodeId dst) noexcept {
+    uint8_t nextTxSeq(NodeId dst, uint8_t limit = kSlidingWindowSize) noexcept {
         auto& w = txWindows_[dst];
         if (w.pauseCount > 0 || w.empty()) {
             return kNoSeq;
         }
         MB_ASSERT(w.isValidPosition(w.next), "tx window cursor out of range");
 
-        if (w.next == w.end || w.next == w.windowEnd()) {
+        if (w.next == w.end || w.next == w.windowEnd(limit)) {
             MB_LOG_TX("%s -> %u: window edge reached, pausing\n", dst != kMasterNode ? "Master" : "Node", dst);
             w.pauseCount = kAcksBeforeWindowRestart;
             return kNoSeq;
@@ -336,7 +336,7 @@ public:
 
     // Next buffered packet to send to `dst`, or nullptr if nothing is due.
     PacketEntry* nextTxPacketForNode(NodeId dst) noexcept {
-        const uint8_t seq = windows_.nextTxSeq(dst);
+        const uint8_t seq = windows_.nextTxSeq(dst, Packet::window);
         if (seq == kNoSeq) {
             return nullptr;
         }

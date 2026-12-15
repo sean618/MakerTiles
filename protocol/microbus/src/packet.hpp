@@ -101,10 +101,14 @@ struct __attribute__((packed, aligned(2))) NodePayloadFor {
 };
 
 // A full packet: 4-byte common header + one payload.
-template <uint16_t Bytes, uint32_t SlotUs, uint8_t Slots = kMaxScheduledSlots>
+template <uint16_t Bytes, uint32_t SlotUs, uint8_t Slots = kMaxScheduledSlots,
+          uint8_t Window = kSlidingWindowSize>
 struct __attribute__((packed, aligned(2))) Frame {
     static_assert(Slots >= 1 && Slots <= kMaxScheduledSlots);
     static_assert(Bytes >= 6 + 2 * Slots + 9 && Bytes % 2 == 0 && SlotUs > 0);
+    // Link-specific in-flight limit. Does not change the SPI wire layout.
+    static_assert(Window > 0 && Window < 128);
+    static constexpr uint8_t window = Window;
     static constexpr uint8_t slots = Slots;
     static constexpr uint16_t capacity = Bytes - 6 - 2 * Slots;
     static constexpr uint32_t slotUs = SlotUs;

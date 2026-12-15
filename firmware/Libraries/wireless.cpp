@@ -42,6 +42,18 @@ uint32_t previousUs, retryUs;
 bool online, transmitting;
 Payload data;
 
+// SWD diagnostics. Measure foreground time through TX_DS and return to RX,
+// including any wired interrupts. No logging or additional radio traffic.
+struct RadioTiming {
+    uint32_t sent, totalUs, longestUs, overruns, restarts, packets, skipped, fullBursts;
+    int32_t minGapUs;
+    uint32_t shortReplies;
+    int32_t minReplyGapUs;
+};
+volatile RadioTiming radioTiming{};
+uint32_t txStartUs;
+bool shortReply;
+
 void resetRadio() {
     transmitting = false;
     online = initNrf24(radio);
@@ -62,24 +74,76 @@ void changeRole(Role next) {
     wirelessBus::resume(board);
 }
 
+bool fillTxFifo() {
+    // With space in the FIFO, at most two packets are ahead of us.
+    // Once three have been loaded, space proves at least one has
+    // finished. A continuously busy FIFO no longer needs TX startup.
+    while (board.hasBurstCapacity()) {
+        bool space = false, empty = false;
+        if (!nrf24TxSpace(&space, &empty)) return false;
+        const auto drainUs = board.fifoPrimed() && !empty
+            ? WirelessBuffers::runningDrainUs : WirelessBuffers::fifoDrainUs;
+        if (!space || !board.canTransmit(wirelessBus::micros(), drainUs)) break;
+        if (!board.nextBurstPacket(data)) break;
+        if (!nrf24Append(data.data())) return false;
+        radioTiming.packets++;
+        if (!board.hasBurstCapacity()) radioTiming.fullBursts++;
+    }
+    return true;
+}
+
 bool radioTick(uint32_t t) {
     switch (pollNrf24(data.data())) {
     case NRF_FAILURE:
         return false;
-    case NRF_SENT:
+    case NRF_SENT: {
+        const auto completed = wirelessBus::micros();
+        const uint32_t elapsed = completed - txStartUs;
+        const auto gap = board.remainingUs(completed);
+        if (!radioTiming.sent || gap < radioTiming.minGapUs) radioTiming.minGapUs = gap;
+        if (shortReply) {
+            if (!radioTiming.shortReplies || gap < radioTiming.minReplyGapUs)
+                radioTiming.minReplyGapUs = gap;
+            radioTiming.shortReplies++;
+        }
+        radioTiming.sent++;
+        radioTiming.totalUs += elapsed;
+        if (elapsed > radioTiming.longestUs) radioTiming.longestUs = elapsed;
+        if (transmitting && gap < int32_t(WirelessBuffers::guardUs)) radioTiming.overruns++;
         transmitting = false;
         break;
+    }
     case NRF_RECEIVED:
-        // Approximate SPI load to RX_DR time at 1 Mbit/s.
-        board.receiveRadio(&data, t - 510);
+        board.receiveRadio(&data, t - WirelessBuffers::rxDelayUs);
         break;
     case NRF_IDLE:
         break;
     }
+    t = wirelessBus::micros();
+    if (transmitting) {
+        if (board.canTransmit(t, 0)) return fillTxFifo();
+        // A stuck FIFO must not leak a packet into the next owner's turn.
+        radioTiming.overruns++;
+        transmitting = false;
+        if (!nrf24Listen()) return false;
+    }
     if (!board.radioDue(t)) return true;
-    if (transmitting && !nrf24Listen()) return false;
-    transmitting = board.beginRadio(data, t);
-    return !transmitting || nrf24Transmit(data.data());
+    if (board.role() == Role::Controller)
+        radioTiming.restarts = board.controller().radio.txWindowRestarts();
+    txStartUs = t;
+    if (!board.beginRadio(data, t)) return true;
+    shortReply = board.remainingUs(t) <= int32_t(WirelessBuffers::ackSlotUs) &&
+                 compact::type(data) == microbus::PacketType::NodeEmpty;
+    const auto budget = shortReply
+        ? WirelessBuffers::ackBudgetUs : WirelessBuffers::firstPacketUs;
+    if (!board.canTransmit(wirelessBus::micros(), budget)) {
+        radioTiming.skipped++;
+        return true; // MicroBus will retry any unacknowledged packet.
+    }
+    if (!nrf24Transmit(data.data())) return false;
+    transmitting = true;
+    radioTiming.packets++;
+    return fillTxFifo();
 }
 
 } // namespace
@@ -118,11 +182,20 @@ void loopWireless() {
     } else if (int32_t(now - retryUs) >= 0) {
         resetRadio();
     }
+    // During the last packet, prioritise TX_DS and the return to RX.
+    // PS interrupts still arm the next wired DMA transfer as usual.
+    if (transmitting && !board.canTransmit(wirelessBus::micros(), WirelessBuffers::packetUs))
+        return;
     if (role == Role::Controller) {
         wirelessBus::serviceController(board);
+        board.controller().stageDownlink();
         return;
     }
-    wirelessBus::localSlot(board, wirelessBus::micros());
+    // A wired PS pulse holds the foreground for at least 50 us. Defer
+    // that pulse if its setup would run into the next radio deadline.
+    const auto localNow = wirelessBus::micros();
+    if (!online || !board.radioDue(localNow + WirelessBuffers::localSetupUs))
+        wirelessBus::localSlot(board, localNow);
     board.service();
 }
 #endif
