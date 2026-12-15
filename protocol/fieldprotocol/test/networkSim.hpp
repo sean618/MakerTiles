@@ -50,6 +50,9 @@ public:
     virtual fp::FpInterface& masterNodeBusItf() = 0;  // master end of the node bus
     virtual fp::FpInterface& nodeBusItf(uint32_t node) = 0;
 
+    // Wireless segments can reuse local addresses.
+    virtual uint8_t logicalId(uint32_t index) { return nodeBusItf(index).getNodeId(); }
+
     virtual uint32_t maxTxCredits() const = 0;
     virtual uint32_t maxRxCredits() const = 0;
 

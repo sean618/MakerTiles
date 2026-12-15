@@ -102,7 +102,8 @@ public:
     }
 
     // Claim the next sequence number for a freshly-queued packet.
-    void assignTxSeq(NodeId dst, Packet& packet) noexcept {
+    template <typename P>
+    void assignTxSeq(NodeId dst, P& packet) noexcept {
         auto& w = txWindows_[dst];
         packet.txSeqNum = w.end;
         w.end = nextSeq(w.end);
@@ -118,7 +119,7 @@ public:
         MB_ASSERT(w.isValidPosition(w.next), "tx window cursor out of range");
 
         if (w.next == w.end || w.next == w.windowEnd()) {
-            MB_LOG_TX("%s -> %u: window edge reached, pausing\n", dst != kMasterNodeId ? "Master" : "Node", dst);
+            MB_LOG_TX("%s -> %u: window edge reached, pausing\n", dst != kMasterNode ? "Master" : "Node", dst);
             w.pauseCount = kAcksBeforeWindowRestart;
             return kNoSeq;
         }
@@ -142,11 +143,11 @@ public:
             // it down; reaching zero means "give up waiting, retransmit".
             if (ackSeq != w.prevStart()) {
                 MB_LOG_TX("%s - src:%u stale ack start:%u end:%u got:%u\n",
-                          srcNode == kMasterNodeId ? "Master" : "Node", src, w.start, w.end, ackSeq);
+                          src != kMasterNode ? "Master" : "Node", src, w.start, w.end, ackSeq);
             }
             if (w.pauseCount > 0) {
                 if (--w.pauseCount == 0) {
-                    MB_LOG_TX("%s -> %u: restarting window\n", srcNode == kMasterNodeId ? "Master" : "Node", src);
+                    MB_LOG_TX("%s -> %u: restarting window\n", src != kMasterNode ? "Master" : "Node", src);
                     ++(*statsWindowRestarts);
                     w.next = w.start;
                 }
@@ -178,7 +179,7 @@ public:
             expectedRxSeq_[src] = packetSeq;
             return true;
         }
-        MB_LOG_TX("%s - src:%u bad rx seq exp:%u got:%u\n", srcNode == kMasterNodeId ? "Master" : "Node", src,
+        MB_LOG_TX("%s - src:%u bad rx seq exp:%u got:%u\n", src != kMasterNode ? "Master" : "Node", src,
                   expected, packetSeq);
         return false;
     }
@@ -195,8 +196,9 @@ private:
 // packets) and this keeps the structure trivially copyable / interrupt-safe.
 // ---------------------------------------------------------------------------
 
-template <int MaxPackets, bool IsMaster>
+template <int MaxPackets, bool IsMaster, typename Packet = microbus::Packet>
 class PacketStore {
+    using PacketEntry = FrameEntry<Packet>;
 public:
     PacketEntry* allocate() noexcept {
         for (auto& e : entries_) {
@@ -282,8 +284,9 @@ private:
 // TxEngine - the public transmit API: allocate, submit, fetch-next, ack.
 // ---------------------------------------------------------------------------
 
-template <int MaxTxNodes, int MaxPackets, bool IsMaster>
+template <int MaxTxNodes, int MaxPackets, bool IsMaster, typename Packet = microbus::Packet>
 class TxEngine {
+    using PacketEntry = FrameEntry<Packet>;
 public:
     void init() noexcept {
         maxBufferLevel_ = 0;
@@ -318,8 +321,8 @@ public:
         Packet* p = reservation_ ? &reservation_->packet : nullptr;
         MB_ASSERT(p != nullptr, "no allocated packet to submit");
         MB_ASSERT(dst < kMaxNodes, "dst out of range");
-        MB_ASSERT(size <= kMaxDataSize, "tx packet too large");
-        if (p == nullptr || dst >= kMaxNodes || size > kMaxDataSize) {
+        MB_ASSERT(size <= Packet::capacity, "tx packet too large");
+        if (p == nullptr || dst >= kMaxNodes || size > Packet::capacity) {
             return;
         }
         setVersionAndType(p, type);
@@ -384,7 +387,7 @@ public:
 
 private:
     TxWindowManager<MaxTxNodes> windows_{};
-    PacketStore<MaxPackets, IsMaster> store_{};
+    PacketStore<MaxPackets, IsMaster, Packet> store_{};
     uint8_t maxBufferLevel_ = 0;
 };
 

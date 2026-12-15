@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <type_traits>
+
 #include <cstdint>
 #include <array>
 
@@ -38,8 +40,9 @@ namespace microbus {
 // Like Node, it supports a full-duplex pipelined link and a half-duplex link.
 // MaxRxPacketEntries sizes the receive queue at compile time.
 // ===========================================================================
-template <int MaxRxPacketEntries>
+template <int MaxRxPacketEntries, typename Packet = microbus::Packet, int TxEntries = 20>
 class Master {
+    using PacketEntry = FrameEntry<Packet>;
 public:
     // Exposed for the host test harness.
     NodeId currentTxNode = kMasterNode;
@@ -86,22 +89,26 @@ public:
     // ---- time (timer thread) ---------------------------------------------
 
     void updateTimeUs(uint32_t usIncr) noexcept {
-        nwManager_.updateTimeUs(nodeTtl_.data(), usIncr);
+        nwManager_.updateTimeUs(nodeTtl_.data(), usIncr, ttlTick(Packet::slotUs));
     }
 
     // ---- lifecycle (main thread) -----------------------------------------
 
-    void init(uint8_t numTxNodesScheduled) noexcept {
+    void init(uint8_t numTxNodesScheduled, Membership* members = nullptr,
+              uint8_t limit = kMaxNodes - 1) noexcept {
+        MB_ASSERT(numTxNodesScheduled && numTxNodesScheduled <= Packet::slots, "invalid schedule");
+        if (!numTxNodesScheduled || numTxNodesScheduled > Packet::slots) return;
         currentTxNode = kMasterNode;
         nextTxNodeId_.fill(kMasterNode);
         nodeTtl_.fill(0);
         stats_ = NodeStats{};
+        ackSource_ = kInvalidNode;
 
-        activeNodes_.numNodes = 0;
-        nodesWithTxData_.numNodes = 0;
-        activeTxNodes_.numNodes = 0;
+        activeNodes_ = {};
+        nodesWithTxData_ = {};
+        activeTxNodes_ = {};
 
-        nwManager_.init(&activeNodes_);
+        nwManager_.init(&activeNodes_, members, limit);
         scheduler_.init(&activeNodes_, &activeTxNodes_, &nodesWithTxData_, numTxNodesScheduled);
         txEngine_.init(&activeTxNodes_);
 
@@ -132,10 +139,10 @@ public:
         return txEngine_.allocateTxPacket(kMasterNode, &stats_);
     }
 
-    void submitTxPacket(NodeId dstNodeId, uint16_t numBytes) noexcept {
+    void submitTxPacket(NodeId dstNodeId, uint16_t numBytes, NodeId route = 0) noexcept {
         const auto* ttl = dstNodeId < kMaxNodes ? &nodeTtl_[dstNodeId] : nullptr;
         txEngine_.submitAllocatedTxPacket(ttl, kMasterNode, dstNodeId,
-                                          PacketType::MasterData, numBytes);
+                                          PacketType::MasterData, numBytes, route);
     }
 
     Packet* peekRxPacket() noexcept {
@@ -151,6 +158,8 @@ public:
         *srcNodeId = packet->node.srcNodeId;
         return packet->node.data;
     }
+
+    void deferRxData() noexcept { rxQueue_.defer(); }
 
     bool popRxData() noexcept {
         return rxQueue_.popNextDataPacket();
@@ -219,7 +228,7 @@ private:
             stats_.rxInvalidProtocol++;
             return;
         }
-        if (dataSize(rxPacket) > kMaxDataSize) {
+        if (dataSize(rxPacket) > Packet::capacity) {
             stats_.rxInvalidDataSize++;
             return;
         }
@@ -242,7 +251,13 @@ private:
             nextRxEntry_ = freeEntry;
         } else {
             stats_.rxBufferFull++;
-            validRxPacket_ = false;  // reuse this buffer
+            // DMA may overwrite this packet before rxProcess. Preserve the
+            // reverse ACK without advancing the rejected data sequence.
+            if (type == PacketType::NodeData || type == PacketType::NodeEmpty) {
+                ackSource_ = rxPacket->node.srcNodeId;
+                savedAck_ = rxPacket->node.ackSeqNum;
+            }
+            validRxPacket_ = false;
             return;
         }
 
@@ -255,6 +270,11 @@ private:
     // Slower handling of the validated packet: apply acks, store data, admit
     // new nodes. Returns tx packets freed by acks.
     uint8_t rxProcess() noexcept {
+        if (ackSource_ != kInvalidNode) {
+            const auto src = ackSource_;
+            ackSource_ = kInvalidNode;
+            return txEngine_.applyAck(src, savedAck_, &stats_.txWindowRestarts);
+        }
         if (!validRxPacket_) {
             return 0;
         }
@@ -267,7 +287,9 @@ private:
         stats_.rxPacketEntries++;
 
         if (MICROBUS_LOG_PACKETS && MICROBUS_LOGGING) {
-            printPacket(rxPacket, true, 0, false, scheduler_.numTxNodesScheduled);
+            if constexpr (std::is_same_v<Packet, microbus::Packet>) {
+                printPacket(rxPacket, true, 0, false, scheduler_.numTxNodesScheduled);
+            }
         }
 
         switch (type) {
@@ -323,14 +345,16 @@ private:
                 nodeId < kMaxNodes ? txEngine_.expectedRxSeq(nodeId) : kNoSeq;
         }
         // Mark the remaining schedule slots unused. Without this, a node scanning
-        // all kMaxScheduledSlots entries could match its own id in a stale slot
+        // all Packet::slots entries could match its own id in a stale slot
         // left over in the packet buffer and act on a bogus ack.
-        for (uint8_t i = scheduler_.numTxNodesScheduled; i < kMaxScheduledSlots; ++i) {
+        for (uint8_t i = scheduler_.numTxNodesScheduled; i < Packet::slots; ++i) {
             nextTxPacket_->master.nextTxNodeId[i] = kInvalidNode;
         }
         stats_.txPackets++;
         if (MICROBUS_LOG_PACKETS && MICROBUS_LOGGING) {
-            printPacket(nextTxPacket_, true, 0, true, scheduler_.numTxNodesScheduled);
+            if constexpr (std::is_same_v<Packet, microbus::Packet>) {
+                printPacket(nextTxPacket_, true, 0, true, scheduler_.numTxNodesScheduled);
+            }
         }
     }
 
@@ -343,6 +367,7 @@ private:
             resetCyclesRemaining_--;
             txPacket = &tmpPacket_;
             setVersionAndType(txPacket, PacketType::MasterReset);
+            setDataSize(txPacket, 0);
             MB_LOG("Master reset cycle\n");
         } else {
             // Rotate a small counter; new-node responses go out only on one
@@ -364,14 +389,14 @@ private:
 
                 if (txPacket == nullptr) {
                     // Always send something on our turn; an empty stub will do.
-                    PacketStub* stub = &tmpEmptyPacket_[emptyPacketCycle_ % 2];
+                    EmptyFrame<Packet::slots>* stub = &tmpEmptyPacket_[emptyPacketCycle_ % 2];
                     setVersionAndType(stub, PacketType::MasterEmpty);
                     stub->dataSize1 = 0;
                     stub->dataSize2 = 0;
                     stub->master.dstNodeId = kInvalidNode;
                     txPacket = reinterpret_cast<Packet*>(stub);
                 } else {
-                    MB_ASSERT(dataSize(txPacket) <= kMaxDataSize, "tx packet too large");
+                    MB_ASSERT(dataSize(txPacket) <= Packet::capacity, "tx packet too large");
                     stats_.txDataPackets++;
                 }
             }
@@ -388,7 +413,7 @@ private:
         for (uint32_t nodeId = kFirstNode; nodeId < kMaxNodes; ++nodeId) {
             if (nodeTtl_[nodeId] == kRemoveNodeTtl) {
                 nodeTtl_[nodeId] = 0;
-                nwManager_.removePending(nodeId);
+                nwManager_.forget(nodeId);
                 activeNodes_.removeIfExists(nodeId);
                 scheduler_.resetNodeTxState(nodeId);
                 txEngine_.removeNode(nodeId, &numTxFreed);
@@ -400,11 +425,12 @@ private:
     }
 
     // ---- state ------------------------------------------------------------
+    NodeId ackSource_ = kInvalidNode;
+    uint8_t savedAck_ = kNoSeq;
     MasterScheduler scheduler_{};
     NetworkManager nwManager_{};
-    // 20 outgoing packets shared across all nodes.
-    // TODO: revisit this capacity once real aggregate traffic is known.
-    MasterTxEngine<kMaxNodes, 20> txEngine_{};
+    static_assert(TxEntries >= kSlidingWindowSize);
+    MasterTxEngine<kMaxNodes, TxEntries, Packet> txEngine_{};
     NodeStats stats_{};
 
     // Per-node liveness countdowns (kRemoveNodeTtl marks one for the next sweep).
@@ -414,10 +440,10 @@ private:
     NodeQueue activeTxNodes_{};
 
     // Schedule lookahead (slot 0 = current). Sized with headroom like the orig.
-    std::array<NodeId, kMaxScheduledSlots + 2> nextTxNodeId_{};
+    std::array<NodeId, Packet::slots + 2> nextTxNodeId_{};
 
     // Rx path state.
-    RxQueue<MaxRxPacketEntries> rxQueue_{};
+    RxQueue<MaxRxPacketEntries, Packet> rxQueue_{};
     PacketEntry* nextRxEntry_ = nullptr;
     PacketEntry* prevRxEntry_ = nullptr;
     // These flags carry the result of the quick rx pass over to the later
@@ -431,7 +457,7 @@ private:
     Packet* nextTxPacket_ = nullptr;
     uint32_t resetCyclesRemaining_ = 0;
     uint8_t emptyPacketCycle_ = 0;
-    std::array<PacketStub, 2> tmpEmptyPacket_{};
+    std::array<EmptyFrame<Packet::slots>, 2> tmpEmptyPacket_{};
     Packet tmpPacket_{};
 };
 

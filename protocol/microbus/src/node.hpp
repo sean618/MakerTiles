@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <type_traits>
+
 #include <cstdint>
 #include <array>
 
@@ -45,13 +47,16 @@ namespace microbus {
 // behaviour, but RAM-constrained node boards should set it to their
 // MAX_MICROBUS_TX_PACKETS (typically kSlidingWindowSize == 4): the original C
 // node buffered only that many, and the extra packets here cost ~192 B each.
-template <int MaxRxPacketEntries, int MaxTxPackets = 10>
+template <int MaxRxPacketEntries, int MaxTxPackets = 10, typename Packet = microbus::Packet>
 class Node {
+    using PacketEntry = FrameEntry<Packet>;
     static_assert(MaxTxPackets >= kSlidingWindowSize,
                   "node tx depth must cover the sliding window");
 public:
     // Exposed for the host test harness / application introspection.
     NodeId nodeId = 0;
+    uint32_t session = 0;
+    bool advertisesController = false;
     int32_t timeToLive = 0;
 
     static_assert(MaxRxPacketEntries > 2, "node rx queue needs at least 3 slots");
@@ -64,6 +69,7 @@ public:
         if (!initialised_) {
             return;
         }
+        *txPacket = nullptr;
         quickProcessPrevRx(crcError);
         // Apply the schedule the master just sent; doing it here keeps us a slot
         // ahead, in lockstep with the master's own bookkeeping.
@@ -86,6 +92,9 @@ public:
     }
 
     // ---- half duplex ------------------------------------------------------
+
+    // After a clock discontinuity the next precomputed owner is stale.
+    void invalidateCurrentSlot() noexcept { currentTxNode_ = kInvalidNode; }
 
     // Whether this slot is ours to transmit in. Also advances time/schedule.
     bool isTxSlot() noexcept {
@@ -137,6 +146,7 @@ public:
     // ---- lifecycle (main thread) -----------------------------------------
 
     void init(uint64_t uniqueId) noexcept {
+        ++session;
         nodeId = kUnallocatedNode;
         uniqueId_ = uniqueId;
         timeToLive = 0;
@@ -193,15 +203,16 @@ public:
     }
 
     // dstNodeId is ignored: a node only ever transmits to the master.
-    void submitTxPacket(NodeId dstNodeId, uint16_t numBytes) noexcept {
+    void submitTxPacket(NodeId dstNodeId, uint16_t numBytes, NodeId route = 0) noexcept {
         (void)dstNodeId;
         // A reset during payload construction cancels the reservation.
         [[maybe_unused]] const detail::InterruptGuard guard{};
         if (!txEngine_.reservation_) return;
-        if (numBytes > kMaxDataSize) {
+        if (numBytes > Packet::capacity) {
             txEngine_.cancelReservation();
             return;
         }
+        txEngine_.reservation_->packet.node.srcWirelessNodeId = route;
         txEngine_.reservation_->packet.node.srcNodeId = nodeId;
         txEngine_.submitAllocatedTxPacket(kMasterNode, PacketType::NodeData, numBytes);
     }
@@ -220,6 +231,8 @@ public:
         *srcNodeId = kMasterNode;
         return packet->master.data;
     }
+
+    void deferRxData() noexcept { rxQueue_.defer(); }
 
     bool popRxData() noexcept {
         return rxQueue_.popNextDataPacket();
@@ -262,7 +275,7 @@ private:
             return;
         }
 
-        if (dataSize(rxPacket) > kMaxDataSize) {
+        if (dataSize(rxPacket) > Packet::capacity) {
             stats_.rxInvalidDataSize++;
             return;
         }
@@ -272,13 +285,13 @@ private:
         }
 
         // Record the broadcast schedule even if this packet is not for us.
-        for (uint8_t i = 0; i < kMaxScheduledSlots; ++i) {
+        for (uint8_t i = 0; i < Packet::slots; ++i) {
             nextTxNodeId_[i] = rxPacket->master.nextTxNodeId[i];
         }
 
         // Record any ack addressed to us, again regardless of dst.
         if (nodeId != kUnallocatedNode) {
-            for (uint8_t i = 0; i < kMaxScheduledSlots; ++i) {
+            for (uint8_t i = 0; i < Packet::slots; ++i) {
                 if (rxPacket->master.nextTxNodeId[i] == nodeId) {
                     savedRxAckValid_ = true;
                     savedRxAck_ = rxPacket->master.nextTxNodeAckSeqNum[i];
@@ -358,10 +371,10 @@ private:
     // Shift the schedule window down one slot; slot 0 becomes "whose turn now".
     void advanceSchedule() noexcept {
         currentTxNode_ = nextTxNodeId_[0];
-        for (uint8_t i = 0; i + 1 < kMaxScheduledSlots; ++i) {
+        for (uint8_t i = 0; i + 1 < Packet::slots; ++i) {
             nextTxNodeId_[i] = nextTxNodeId_[i + 1];
         }
-        nextTxNodeId_[kMaxScheduledSlots - 1] = kInvalidNode;
+        nextTxNodeId_[Packet::slots - 1] = kInvalidNode;
     }
 
     // ---- transmit ---------------------------------------------------------
@@ -392,7 +405,7 @@ private:
                 // Alternate between two empty stubs because the DMA reads the
                 // buffer a slot later than we fill it.
                 emptyPacketCycle_ = static_cast<uint8_t>((emptyPacketCycle_ + 1) % 2);
-                PacketStub* stub = &tmpEmptyPacket_[emptyPacketCycle_];
+                EmptyFrame<Packet::slots>* stub = &tmpEmptyPacket_[emptyPacketCycle_];
                 setVersionAndType(stub, PacketType::NodeEmpty);
                 setDataSize(stub, 0);
                 stub->node.srcNodeId = nodeId;
@@ -412,6 +425,7 @@ private:
                 stats_.newNodeRequest++;
                 sentNewNodeRequest_ = true;
                 txPacket = makeNewNodeRequest(&tmpPacket_, uniqueId_);
+                if (advertisesController) txPacket->node.data[8] = kInvalidNode;
                 joinCountdown_ = static_cast<uint8_t>(lcg_.next() % kMaxJoinBackoff);
                 MB_LOG_NETWORK("Node %u, Tx new-node request: 0x%llx (backoff:%u)\n",
                                nodeId, (unsigned long long)uniqueId_, joinCountdown_);
@@ -456,11 +470,13 @@ private:
             stats_.txDataPackets++;
         }
         if (MICROBUS_LOG_PACKETS && MICROBUS_LOGGING) {
-            printPacket(txPacket, false, nodeId, true, 0);
+            if constexpr (std::is_same_v<Packet, microbus::Packet>) {
+                printPacket(txPacket, false, nodeId, true, 0);
+            }
         }
 
         // We sent to the master, so refresh our own keep-alive timer.
-        nodeRecordTxPacketSent(&timeToLive);
+        timeToLive = nodeTimeout(Packet::slotUs);
         return txPacket;
     }
 
@@ -488,18 +504,18 @@ private:
     bool initialised_ = false;
     uint64_t uniqueId_ = 0;
 
-    RxQueue<MaxRxPacketEntries> rxQueue_{};
+    RxQueue<MaxRxPacketEntries, Packet> rxQueue_{};
     PacketEntry* nextRxEntry_ = nullptr;
     PacketEntry* prevRxEntry_ = nullptr;
 
     // One destination only: the master. Depth is set by the MaxTxPackets
     // template parameter (defaults to 10; node boards override to their
     // MAX_MICROBUS_TX_PACKETS to save RAM).
-    TxEngine<1, MaxTxPackets, false> txEngine_{};
+    TxEngine<1, MaxTxPackets, false, Packet> txEngine_{};
     Packet* nextTxPacket_ = nullptr;
 
     NodeId currentTxNode_ = kMasterNode;
-    std::array<NodeId, kMaxScheduledSlots> nextTxNodeId_{};
+    std::array<NodeId, Packet::slots> nextTxNodeId_{};
 
     bool sentNewNodeRequest_ = false;
     uint8_t joinCountdown_ = 0;
@@ -514,7 +530,7 @@ private:
 
     // Scratch buffers for outgoing empty / join packets.
     uint8_t emptyPacketCycle_ = 0;
-    std::array<PacketStub, 2> tmpEmptyPacket_{};
+    std::array<EmptyFrame<Packet::slots>, 2> tmpEmptyPacket_{};
     Packet tmpPacket_{};
 };
 

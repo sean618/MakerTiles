@@ -46,6 +46,13 @@ int main(int argc, char** argv) {
 
     std::fflush(stdout);
 #ifndef USE_MOCK_MICROBUS
+#ifdef TEST_WIRELESS
+    if (argc == 2 && std::strcmp(argv[1], "--wireless") == 0) {
+        extern void testWirelessSystem();
+        testWirelessSystem();
+        return 0;
+    }
+#endif
     if (argc == 2 && std::strcmp(argv[1], "--outages") == 0) {
         testPartialOutages();
         return 0;

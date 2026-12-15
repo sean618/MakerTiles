@@ -19,6 +19,7 @@ uint64_t cycleIndex = 0;
 
 namespace microbus::test {
 void testBoundaries();
+void testWireless();
 void testNetworkManager() noexcept;
 void testTxManager() noexcept;
 void test_packets_to_from_each_node(uint32_t numNodes, uint32_t numPacketsPerNode) noexcept;
@@ -37,6 +38,7 @@ int main() {
     }
 
     testBoundaries();
+    testWireless();
     testNetworkManager();
     testTxManager();
 

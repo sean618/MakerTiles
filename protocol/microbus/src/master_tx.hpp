@@ -30,8 +30,9 @@ namespace microbus {
 // It is used by both the master's tx path and its rx path (the latter to apply
 // acks and advance receive sequence numbers).
 // ===========================================================================
-template <int MaxTxNodes, int MaxPackets>
+template <int MaxTxNodes, int MaxPackets, typename Packet = microbus::Packet>
 class MasterTxEngine {
+    using PacketEntry = FrameEntry<Packet>;
 public:
     void init(NodeQueue* activeTxNodes) noexcept {
         bind(activeTxNodes);
@@ -69,12 +70,12 @@ public:
     // Commit the packet reserved by allocateTxPacket().
     void submitAllocatedTxPacket(const uint8_t* dstNodeTtl, NodeId srcNodeId,
                                  NodeId dstNodeId, PacketType packetType,
-                                 uint16_t dataSize) noexcept {
+                                 uint16_t dataSize, NodeId route = 0) noexcept {
         // An ACK for the last packet can remove this destination. Keep the
         // window check, packet publication and queue insertion together.
         [[maybe_unused]] const detail::InterruptGuard guard{};
         // Drop the packet if the destination has already timed out.
-        if (!dstNodeTtl || *dstNodeTtl == 0 || dataSize > kMaxDataSize) {
+        if (!dstNodeTtl || *dstNodeTtl == 0 || dataSize > Packet::capacity) {
             tx_.cancelReservation();
             ++cancelled_;
             return;
@@ -83,6 +84,7 @@ public:
                   "master must not send NodeData packets");
 
         const bool txBufferWasEmpty = tx_.txBufferEmpty(dstNodeId);
+        tx_.reservation_->packet.master.wirelessDstNodeId = route;
         tx_.reservation_->packet.master.dstNodeId = dstNodeId;
         tx_.submitAllocatedTxPacket(dstNodeId, packetType, dataSize);
 
@@ -193,7 +195,7 @@ public:
     int numFreed() const noexcept { return tx_.numFreed(); }
 
 private:
-    TxEngine<MaxTxNodes, MaxPackets, true> tx_{};
+    TxEngine<MaxTxNodes, MaxPackets, true, Packet> tx_{};
     NodeQueue* activeTxNodes_ = nullptr;
     uint8_t cancelled_ = 0;
     uint8_t lastTxQueueIndex_ = 0;

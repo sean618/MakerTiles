@@ -36,7 +36,7 @@ extern volatile uint32_t totalTxPacketsFreed;
 
 }  // extern "C"
 
-using HwMicrobusMaster = microbus::Master<kHwMasterRxPacketEntries>;
+using HwMicrobusMaster = microbus::Master<kHwMasterRxPacketEntries, microbus::Packet, MICROBUS_TX_ENTRIES>;
 
 // Diagnostic counters mirror the original tSpiMaster struct.
 struct SpiMaster {

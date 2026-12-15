@@ -23,6 +23,7 @@
 #include "FieldProtocol/fpMaster.hpp"
 #include "FieldProtocol/fpNode.hpp"
 #include "microbus/microbus.hpp"
+#include "microbus/src/wireless.hpp"
 
 #include "stm32/stm32F1SpiMaster.hpp"
 #include "Libraries/myAssert.h"
@@ -207,16 +208,17 @@ public:
 // ==================================== //
 // Microbus (SPI) interface
 
-static HwMicrobusMaster master;
+static microbus::wireless::Network<kHwMasterRxPacketEntries, MICROBUS_TX_ENTRIES> network;
+static auto& master = network.wired;
 
 class MicrobusInterface : public fp::FpInterface {
 public:
     uint8_t* allocateTxPacket() override { return master.allocateTxPacket(); }
     void submitTxPacket(uint8_t dstNodeId, uint16_t packetSize) override {
-        master.submitTxPacket(dstNodeId, packetSize);
+        network.submitTxPacket(dstNodeId, packetSize);
     }
     uint8_t* peekRxPacket(uint16_t& numBytes, uint8_t& srcNodeId) override {
-        return master.peekRxData(&numBytes, &srcNodeId);
+        return network.peek(numBytes, srcNodeId);
     }
     bool popRxPacket() override { return master.popRxData(); }
     uint8_t getNodeId() const override { return fp::kMasterNodeId; }
@@ -227,7 +229,7 @@ static MicrobusInterface microbusItf;
 static fp::Master fpMaster;
 
 static void getConnectedNodesBitField(uint8_t (&bitfield)[fp::kMaxNumNodes / 8]) {
-    master.getConnectedNodes(bitfield);
+    network.connected(bitfield);
 }
 
 // ==================================== //
@@ -292,7 +294,7 @@ extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim) {
         // Can't write to totalTxPacketsFreed as it is accessed by a higher priority thread.
         uint64_t numTxPacketsFreed = totalTxPacketsFreed - txCreditsSent;
         myAssert(numTxPacketsFreed < 0xFFFFFFFF, "");
-        fpMaster.processAllRx(static_cast<uint8_t>(numTxPacketsFreed));
+        fpMaster.processAllRx(network.applicationCredits(static_cast<uint8_t>(numTxPacketsFreed)));
         txCreditsSent += numTxPacketsFreed;
         processUsbTx();
         timerCallback();
@@ -303,7 +305,7 @@ extern "C" void boardInit() {
     boardInfo.uniqueId = readUniqueID();
 
     // MicroBus master: schedule kMaxScheduledSlots tx nodes per cycle.
-    master.init(microbus::kMaxScheduledSlots);
+    network.init(0, microbus::kMaxScheduledSlots);
     hwMasterInit(&master, &hspi1, 1, GPIOA, GPIO_PIN_8, &htim1);
 
     // Field Protocol master. It hosts this board's own fields (fieldTables) and

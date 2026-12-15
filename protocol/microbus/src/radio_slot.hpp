@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Sean Bremner
+// Licensed under the MIT License. See LICENSE file for details.
+#pragma once
+
+#include "microbus/src/microbus.hpp"
+
+namespace microbus::wireless {
+
+using RadioFrame = Frame<32, 500, 4>;
+using Payload = std::array<uint8_t, 32>;
+
+// Fixed-length radio payload. The radio supplies CRC outside these 32 bytes.
+// Empty frames can point to short DMA stubs, so never read their trailing bytes.
+template <typename F>
+void encode(Payload& bytes, const F& frame) {
+    static_assert(sizeof(F) - kCrcBytes == 32);
+    bytes.fill(0);
+    std::memcpy(bytes.data(), &frame, 32 - F::capacity + dataSize(&frame));
+}
+
+template <typename F>
+bool decode(F& frame, const Payload* bytes, bool fromMaster) {
+    static_assert(sizeof(F) - kCrcBytes == 32);
+    frame = {};
+    if (!bytes) return false;
+    std::memcpy(&frame, bytes->data(), 32);
+    const auto n = dataSize(&frame);
+    if (protocolVersion(&frame) != kProtocolVersion || n > F::capacity) return false;
+    switch (packetType(&frame)) {
+        case PacketType::MasterReset:
+        case PacketType::MasterEmpty: return fromMaster && !n;
+        case PacketType::MasterData: return fromMaster && n;
+        case PacketType::NewNodeResponse: return fromMaster && n && n % kNewNodeEntrySize == 0;
+        case PacketType::NewNodeRequest:
+            return !fromMaster && n == kNewNodeEntrySize &&
+                   readNewNodeEntry(frame.node.data).uniqueId != 0;
+        case PacketType::NodeEmpty:
+        case PacketType::NodeData:
+            return !fromMaster && frame.node.srcNodeId > 0 && frame.node.srcNodeId < kMaxNodes &&
+                   (packetType(&frame) == PacketType::NodeData ? n != 0 : n == 0);
+        default: return false;
+    }
+}
+
+// Start once per timer tick. If false, finish that slot with receive(),
+// passing nullptr for silence, a missed frame or a hardware CRC failure.
+template <typename F>
+struct ControllerSlot {
+    template <int N, int T>
+    bool begin(Master<N, F, T>& master, Payload& bytes) {
+        master.updateTimeUs(F::slotUs);
+        if (master.currentTxNode != kMasterNode) return false;
+        F* tx = nullptr;
+        master.halfDuplexTransmit(&tx);
+        encode(bytes, *tx);
+        return true;
+    }
+    template <int N, int T>
+    void receive(Master<N, F, T>& master, const Payload* bytes) {
+        auto* p = master.rxBuffer();
+        const bool ok = decode(*p, bytes, false) &&
+            (packetType(p) == PacketType::NewNodeRequest
+                ? master.currentTxNode == kUnallocatedNode
+                : master.currentTxNode == p->node.srcNodeId);
+        master.halfDuplexReceive(!ok);
+    }
+};
+
+template <typename F>
+class AgentSlot {
+    uint32_t next_ = 0;
+    uint8_t remaining_ = 0;
+public:
+    // Synchronise using the timestamp of the controller's slot boundary
+    // (hardware RX timestamp minus the calibrated on-air/IRQ delay).
+    uint32_t nextBoundaryUs() const { return next_; }
+
+    template <int N, int T>
+    bool begin(Node<N, T, F>& node, Payload& bytes, uint32_t nowUs) {
+        node.updateTimeUs(F::slotUs);
+        const int32_t late = static_cast<int32_t>(nowUs - next_);
+        if (late > static_cast<int32_t>(F::slotUs / 10) ||
+            late < -static_cast<int32_t>(F::slotUs / 10)) remaining_ = 0;
+        next_ = nowUs + F::slotUs;
+        const bool scheduled = node.isTxSlot();
+        if (!remaining_) return false;
+        --remaining_;
+        if (!scheduled) return false;
+        F* tx = nullptr;
+        node.halfDuplexTransmit(&tx);
+        if (!tx) return false;
+        encode(bytes, *tx);
+        return true;
+    }
+
+    template <int N, int T>
+    void receive(Node<N, T, F>& node, const Payload* bytes, uint32_t boundaryUs) {
+        auto* p = node.rxBuffer();
+        const bool ok = decode(*p, bytes, true);
+        if (ok) {
+            next_ = boundaryUs + F::slotUs;
+            // The first slot after reception was decided by an older
+            // schedule. After loss of sync, listen through that slot.
+            if (!remaining_ || packetType(p) == PacketType::MasterReset)
+                node.invalidateCurrentSlot();
+            remaining_ = F::slots + 1;
+        }
+        node.halfDuplexReceive(!ok);
+    }
+};
+
+} // namespace microbus::wireless

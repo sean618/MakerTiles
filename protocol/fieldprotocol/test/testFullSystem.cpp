@@ -62,7 +62,7 @@ static FpBoard* getBoardForNodeId(System& sys, uint8_t nodeId) {
         return &sys.master.board();
     }
     for (uint32_t n = 0; n < sys.numNodes + 1; n++) {
-        if (sys.nodes[n].has_value() && sys.nodes[n]->board().nodeId == nodeId) {
+        if (sys.nodes[n].has_value() && sys.sim->logicalId(n) == nodeId) {
             return &sys.nodes[n]->board();
         }
     }

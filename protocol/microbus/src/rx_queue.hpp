@@ -24,8 +24,9 @@
 
 namespace microbus {
 
-template <int MaxPackets>
+template <int MaxPackets, typename Packet = microbus::Packet>
 class RxQueue {
+    using PacketEntry = FrameEntry<Packet>;
 public:
     static_assert(MaxPackets > 2, "RxQueue needs at least 3 slots");
 
@@ -92,6 +93,10 @@ public:
             }
         }
     }
+
+    // End a serialized forwarding attempt without consuming the packet.
+    // A subsequent disconnect can now reclaim it like any other queued data.
+    void defer() noexcept { frontBorrowed_ = false; }
 
     // Release the front data packet back to the pool. Call only after a
     // successful peek (so the front is known non-null).

@@ -76,39 +76,51 @@ inline constexpr uint16_t kMaxDataSize =
 
 // Master -> node. The schedule (nextTxNode*) is read by every node regardless
 // of whether the rest of the packet is addressed to it.
-struct __attribute__((packed, aligned(2))) MasterPayload {
+template <uint16_t Capacity, uint8_t Slots>
+struct __attribute__((packed, aligned(2))) MasterPayloadFor {
     // Read first, independently of whether we process the rest of the packet.
-    uint8_t nextTxNodeId[kMaxScheduledSlots];
-    uint8_t nextTxNodeAckSeqNum[kMaxScheduledSlots];
+    uint8_t nextTxNodeId[Slots];
+    uint8_t nextTxNodeAckSeqNum[Slots];
     // Remaining fields are only relevant when the packet is addressed to us.
     uint8_t dstNodeId;
-    uint8_t wirelessDstNodeId;  // reserved for a future wireless bridge
-    uint8_t data[kMaxDataSize];
+    uint8_t wirelessDstNodeId;  // zero for direct traffic
+    uint8_t data[Capacity];
     uint8_t crcSpace[kCrcBytes];
 };
 
 // Node -> master.
-struct __attribute__((packed, aligned(2))) NodePayload {
+template <uint16_t Capacity, uint8_t Slots>
+struct __attribute__((packed, aligned(2))) NodePayloadFor {
     uint8_t ackSeqNum;
     uint8_t srcNodeId;
-    uint8_t srcWirelessNodeId;  // reserved
+    uint8_t srcWirelessNodeId;  // zero for direct traffic
     uint8_t bufferLevel;        // how many packets this node still wants to send
-    uint8_t spare[2 * kMaxScheduledSlots - 2];
-    uint8_t data[kMaxDataSize];
+    uint8_t spare[2 * Slots - 2];
+    uint8_t data[Capacity];
     uint8_t crcSpace[kCrcBytes];
 };
 
 // A full packet: 4-byte common header + one payload.
-struct __attribute__((packed, aligned(2))) Packet {
+template <uint16_t Bytes, uint32_t SlotUs, uint8_t Slots = kMaxScheduledSlots>
+struct __attribute__((packed, aligned(2))) Frame {
+    static_assert(Slots >= 1 && Slots <= kMaxScheduledSlots);
+    static_assert(Bytes >= 6 + 2 * Slots + 9 && Bytes % 2 == 0 && SlotUs > 0);
+    static constexpr uint8_t slots = Slots;
+    static constexpr uint16_t capacity = Bytes - 6 - 2 * Slots;
+    static constexpr uint32_t slotUs = SlotUs;
     uint8_t protocolVersionAndPacketType;  // version<<4 | type
     uint8_t txSeqNum;
     uint8_t dataSize1;  // size, high byte
     uint8_t dataSize2;  // size, low byte
     union {
-        MasterPayload master;
-        NodePayload node;
+        MasterPayloadFor<capacity, slots> master;
+        NodePayloadFor<capacity, slots> node;
     };
 };
+
+using MasterPayload = MasterPayloadFor<kMaxDataSize, kMaxScheduledSlots>;
+using NodePayload = NodePayloadFor<kMaxDataSize, kMaxScheduledSlots>;
+using Packet = Frame<kDmaBytes, kSlotTimeUs>;
 
 // The full wire packet must be exactly kPacketSize bytes.
 static_assert(sizeof(Packet) == kPacketSize, "Packet size should match constant");
@@ -121,28 +133,32 @@ static_assert(sizeof(Packet) == kPacketSize, "Packet size should match constant"
 // kPacketSize bytes, so it harmlessly over-reads trailing bytes that the
 // receiver ignores (data size is 0). The leading layout MUST match Packet's so
 // the accessors below work on either.
-struct __attribute__((packed, aligned(2))) PacketStub {
+template <uint8_t Slots>
+struct __attribute__((packed, aligned(2))) EmptyFrame {
     uint8_t protocolVersionAndPacketType;
     uint8_t txSeqNum;
     uint8_t dataSize1;
     uint8_t dataSize2;
     union {
         struct {
-            uint8_t nextTxNodeId[kMaxScheduledSlots];
-            uint8_t nextTxNodeAckSeqNum[kMaxScheduledSlots];
+            uint8_t nextTxNodeId[Slots];
+            uint8_t nextTxNodeAckSeqNum[Slots];
             uint8_t dstNodeId;
             uint8_t spare;
         } master;
         struct {
             uint8_t ackSeqNum;
             uint8_t srcNodeId;
+            uint8_t srcWirelessNodeId;
             uint8_t bufferLevel;
-            uint8_t spare[7];
+            uint8_t spare[6];
         } node;
     };
 };
 
 // ---------------------------------------------------------------------------
+using PacketStub = EmptyFrame<kMaxScheduledSlots>;
+
 // Typed header accessors (replace the old GET_*/SET_* macros)
 //
 // Templated on the packet-like type so they work for both Packet and
@@ -180,10 +196,12 @@ constexpr void setDataSize(P* p, uint16_t size) noexcept {
 // A Packet plus an "in use" flag, the unit of storage in the tx/rx pools.
 // ---------------------------------------------------------------------------
 
-struct PacketEntry {
+template <typename Packet>
+struct FrameEntry {
     bool inUse;
     Packet packet;
 };
+using PacketEntry = FrameEntry<Packet>;
 
 // ---------------------------------------------------------------------------
 // Join handshake payload entries (serialised into packet data)
