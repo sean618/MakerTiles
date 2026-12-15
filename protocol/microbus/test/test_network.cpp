@@ -59,7 +59,6 @@ static void test_join_slots_have_no_ack() noexcept {
 
 static void test_disconnect_during_read() noexcept {
     RxQueue<4> rx{};
-    rx.init();
     auto* first = rx.findFreePacket();
     first->packet.node.srcNodeId = 1;
     rx.addDataPacket(first);
@@ -69,14 +68,69 @@ static void test_disconnect_during_read() noexcept {
     assert(rx.peekNextDataPacket() == &first->packet);
     rx.removeAllPackets(1);
     assert(rx.findFreePacket() == second);
-    rx.init();  // A reset must also leave the borrowed bytes intact.
+    rx.reset();  // A reset must also leave the borrowed bytes intact.
     assert(rx.findFreePacket() != first);
     assert(rx.peekNextDataPacket()->node.srcNodeId == 1);
     assert(rx.popNextDataPacket());
     assert(rx.findFreePacket() == first);
 }
 
+static void test_reset_preserves_active_slots() noexcept {
+    RxQueue<4> rx{};
+    auto* front = rx.findFreePacket();
+    front->packet.node.data[0] = 11;
+    rx.addDataPacket(front);
+    assert(rx.peekNextDataPacket() == &front->packet);
+
+    auto* queued = rx.findFreePacket();
+    queued->packet.node.data[0] = 22;
+    rx.addDataPacket(queued);
+    auto* dma = rx.findFreePacket();
+    dma->packet.node.data[0] = 33;
+
+    assert(rx.startReceive(dma) == dma);
+    assert(rx.findFreePacket() == queued);
+    assert(queued->packet.node.data[0] == 22);  // No payload clearing.
+    assert(dma->inUse && dma->packet.node.data[0] == 33);
+    assert(rx.peekNextDataPacket()->node.data[0] == 11);
+    assert(rx.popNextDataPacket());
+    assert(!rx.peekNextDataPacket());
+}
+
+static void test_timeout_after_dma_start() noexcept {
+    Node<3> node{};
+    node.init(42);
+    node.nodeId = 1;
+    node.timeToLive = 1;
+    auto* previous = node.rxBuffer();
+    setVersionAndType(previous, PacketType::MasterData);
+    previous->master.dstNodeId = 1;
+    setDataSize(previous, 1);
+
+    Packet *tx, *dma;
+    node.fullDuplexBeginSlot(&tx, &dma, false);
+    assert(dma != previous);
+    setVersionAndType(dma, PacketType::MasterEmpty);
+    node.updateTimeUs(2);
+    node.fullDuplexEndSlot();
+    assert(node.nodeId == kUnallocatedNode);
+    assert(node.rxBuffer() == dma);
+    assert(packetType(dma) == PacketType::MasterEmpty);
+    assert(!node.peekRxPacket());
+
+    // An explicit restart has no preceding transfer. Ignore the old header.
+    node.init(42);
+    assert(node.rxBuffer()->protocolVersionAndPacketType == 0);
+    Master<3> master{};
+    master.init(1);
+    setVersionAndType(master.rxBuffer(), PacketType::NewNodeRequest);
+    master.init(1);
+    assert(master.rxBuffer()->protocolVersionAndPacketType == 0);
+}
+
 void testNetworkManager() noexcept {
+    test_reset_preserves_active_slots();
+    test_timeout_after_dma_start();
     test_join_slots_have_no_ack();
     test_disconnect_during_read();
     test_new_node_given_id();

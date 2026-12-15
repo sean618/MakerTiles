@@ -110,28 +110,42 @@ bool sendMessage(Link& link, NodeId peer, NodeId route, const Message& msg) {
 
 // Remote end. Local IDs are the route bytes on the radio, so two agents
 // can both own local node 1 without renumbering either tile.
-template <typename F = RadioFrame, bool Small = false>
+struct DefaultBuffers {
+    static constexpr unsigned routes = kMaxNodes - 1;
+    static constexpr int wiredRx = 6, wiredMasterTx = 20, wiredNodeTx = 6;
+    static constexpr int radioNodeRx = 8, radioNodeTx = 8;
+    static constexpr int radioMasterRx = 12, radioMasterTx = 20;
+};
+
+template <typename F = RadioFrame, typename Buffers = DefaultBuffers>
 class Agent {
+    static constexpr NodeId slots = Buffers::routes + 1;
+    static bool localId(NodeId id) { return id > 0 && id < slots; }
     struct Local {
         uint32_t observed = 0;
         Export binding;
     };
-    std::array<Local, kMaxNodes> local_{};
+    std::array<Local, slots> local_{};
     uint32_t session_ = 0;
     Message up_, down_;
 
 public:
-    Membership members;
-    Master<Small ? 3 : 6, Packet, Small ? 4 : 20> wired;
-    Node<Small ? 4 : 8, Small ? 4 : 8, F> radio;
+    MemberTable<slots> members;
+    Master<Buffers::wiredRx, Packet, Buffers::wiredMasterTx, slots> wired;
+    Node<Buffers::radioNodeRx, Buffers::radioNodeTx, F> radio;
     AgentSlot<F> slot;
 
-    void init(uint64_t uid, uint8_t wiredSlots = 1) {
-        wired.init(wiredSlots, &members);
+    void init(uint64_t uid, uint8_t wiredSlots = 1, bool localEndpoint = false) {
+        wired.init(wiredSlots, &members, slots - 1 - localEndpoint);
+        if (localEndpoint) members.peers[slots - 1] = {uid, ++members.revision};
         radio.init(uid);
     }
 
-    void service() {
+    bool drained() const {
+        return !up_.size && !down_.size && !radio.txBuffered();
+    }
+    template <typename Endpoint = void>
+    void service(Endpoint* endpoint = nullptr) {
         if (session_ != radio.session) {
             session_ = radio.session;
             local_ = {};
@@ -144,7 +158,7 @@ public:
             return;
         }
 
-        for (NodeId i = 1; i < kMaxNodes; ++i) {
+        for (NodeId i = 1; i < slots; ++i) {
             auto& entry = local_[i];
             auto peer = members.peers[i];
             if (entry.observed != peer.generation) {
@@ -161,19 +175,25 @@ public:
                 const auto id = p->master.wirelessDstNodeId;
                 if (id == control && dataSize(p) == Change::length) {
                     auto c = Change::read(p->master.data);
-                    if (valid(c.id)) local_[c.id].binding.accept(c, members.peers[c.id].uid);
-                } else if (valid(id) && local_[id].binding.ready) {
+                    if (localId(c.id)) local_[c.id].binding.accept(c, members.peers[c.id].uid);
+                } else if (localId(id) && local_[id].binding.ready) {
                     down_.append(id, p->master.data, dataSize(p));
                 }
                 radio.popRxData();
             }
         }
-        if (down_.complete() && sendMessage(wired, down_.route, 0, down_)) down_ = {};
+        bool local = false;
+        if constexpr (!std::is_void_v<Endpoint>) {
+            local = endpoint && down_.route == Endpoint::route;
+            if (local && down_.complete() && endpoint->consume(down_)) down_ = {};
+            if (endpoint && !up_.size) endpoint->produce(up_);
+        }
+        if (!local && down_.complete() && sendMessage(wired, down_.route, 0, down_)) down_ = {};
 
         if (!up_.size) {
             if (auto* p = wired.peekRxPacket()) {
                 const auto id = p->node.srcNodeId;
-                if (valid(id) && members.peers[id].uid) {
+                if (localId(id) && members.peers[id].uid) {
                     up_.route = id;
                     up_.size = dataSize(p);
                     std::memcpy(up_.bytes, p->node.data, up_.size);
@@ -187,7 +207,7 @@ public:
 };
 
 template <unsigned MaxAgents = 4, typename F = RadioFrame, unsigned Depth = 2,
-          bool Small = false>
+          typename Buffers = DefaultBuffers>
 class Controller {
     static_assert(MaxAgents > 0 && MaxAgents < kMaxNodes && Depth > 0);
     struct Peer {
@@ -202,7 +222,7 @@ class Controller {
         NodeId agent = 0, local = 0;
     };
     std::array<Peer, MaxAgents> peers_{};
-    std::array<Route, Small ? 17 : kMaxNodes> routes_{};
+    std::array<Route, Buffers::routes + 1> routes_{};
     uint32_t session_ = 0;
     unsigned first_ = 0;
 
@@ -235,7 +255,7 @@ class Controller {
                 p = {};
             }
         }
-        for (NodeId i = 1; i < kMaxNodes; ++i) {
+        for (NodeId i = 1; i <= MaxAgents; ++i) {
             if (members.peers[i].uid && !find(i)) {
                 if (auto* p = find(0)) {
                     p->id = i;
@@ -293,9 +313,9 @@ class Controller {
     }
 
 public:
-    Membership members;
-    Node<Small ? 3 : 6, Small ? 4 : 6> wired;
-    Master<Small ? 5 : 12, F, Small ? 8 : 20> radio;
+    MemberTable<MaxAgents + 1> members;
+    Node<Buffers::wiredRx, Buffers::wiredNodeTx> wired;
+    Master<Buffers::radioMasterRx, F, Buffers::radioMasterTx, MaxAgents + 1> radio;
     ControllerSlot<F> slot;
 
     void init(uint64_t uid) {

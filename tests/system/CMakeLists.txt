@@ -37,6 +37,10 @@ add_test(NAME system_outages COMMAND system_tests --outages)
 set_tests_properties(system_integration system_recovery system_outages PROPERTIES TIMEOUT 240 LABELS "system")
 
 target_sources(system_tests PRIVATE wireless.cpp)
+target_sources(system_tests PRIVATE ${REPO_ROOT}/firmware/Libraries/wireless.cpp)
 target_compile_definitions(system_tests PRIVATE TEST_WIRELESS)
 add_test(NAME system_wireless COMMAND system_tests --wireless)
 set_tests_properties(system_wireless PROPERTIES TIMEOUT 60 LABELS "system")
+target_include_directories(system_tests PRIVATE
+    ${REPO_ROOT}/firmware/Boards/Wireless/Core
+    ${REPO_ROOT}/firmware/Boards/Wireless/Core/Inc)

@@ -213,7 +213,7 @@ private:
             [[maybe_unused]] const SchedulerTurn turn = nextTurn_;
 #endif
             nextTurn_ = static_cast<SchedulerTurn>(
-                (static_cast<uint8_t>(nextTurn_) + 1) %
+                (static_cast<uint8_t>(nextTurn_) + 1u) %
                 static_cast<uint8_t>(SchedulerTurn::Count));
 
             if (node != kInvalidNode) {

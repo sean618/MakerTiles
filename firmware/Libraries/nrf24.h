@@ -1,32 +1,34 @@
-#include "project.h"
+#pragma once
 
+#include "project.h"
+#include <stdbool.h>
 #ifdef ENABLE_WIRELESS_MODULE
 
-typedef void (*processRxPacketFn)(uint8_t * data);
-typedef bool (*fillInTxData)(bool firstTxOfSlot, uint8_t * data, uint8_t length);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-void nrf24Initialise(
-    GPIO_TypeDef* enableGpio, uint16_t enableGpioPin,
-    GPIO_TypeDef* interruptGpio, uint16_t interruptGpioPin, 
-    GPIO_TypeDef* csnGpio, uint16_t csnGpioPin,
-    CRC_HandleTypeDef * hcrc,
-    TIM_HandleTypeDef * usTimer,
-    SPI_HandleTypeDef * spi
-);
+typedef struct {
+    SPI_HandleTypeDef* spi;
+    GPIO_TypeDef* enablePort;
+    uint16_t enablePin;
+    GPIO_TypeDef* selectPort;
+    uint16_t selectPin;
+    GPIO_TypeDef* irqPort;
+    uint16_t irqPin;
+    uint8_t channel;
+    uint8_t address[5];
+} Nrf24Config;
 
-void radioTransmit(getTxDataFn getTxData);
-void radioReceive(processRxPacketFn processRxPacket);
+typedef enum { NRF_IDLE, NRF_RECEIVED, NRF_SENT, NRF_FAILURE } Nrf24Event;
 
-// void nrf24IssueCommandWithReplyDma(uint8_t *buffer, uint8_t *reply, uint16_t length);
-// void nrf24IssueCommandWithReply(uint8_t *buffer, uint8_t *reply, uint16_t length);
+bool initNrf24(const Nrf24Config* config);
+bool nrf24Listen(void);
+bool nrf24Transmit(const uint8_t payload[32]);
+Nrf24Event pollNrf24(uint8_t payload[32]);
+bool nrf24PowerDown(void);
 
-// void nrf24CommandByte(uint8_t cmd);
-// void nrf24GetRegisterByte(uint8_t address, uint8_t *value);
-// void nrf24SetRegisterByte(uint8_t address, uint8_t value);
-// uint8_t nrf24CheckStatus();
-
-// void nrf24StartTxMode();
-// void nrf24StopTxMode();
-
-
+#ifdef __cplusplus
+}
+#endif
 #endif

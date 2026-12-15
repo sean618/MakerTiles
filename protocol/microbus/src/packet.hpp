@@ -208,7 +208,7 @@ using PacketEntry = FrameEntry<Packet>;
 // ---------------------------------------------------------------------------
 
 // uint64_t uniqueId + uint8_t nodeId, packed.
-inline constexpr uint8_t kNewNodeEntrySize = 9;
+inline constexpr unsigned kNewNodeEntrySize = 9;
 
 struct NewNodeEntry {
     uint64_t uniqueId;

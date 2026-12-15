@@ -146,43 +146,9 @@ public:
     // ---- lifecycle (main thread) -----------------------------------------
 
     void init(uint64_t uniqueId) noexcept {
-        ++session;
-        nodeId = kUnallocatedNode;
-        uniqueId_ = uniqueId;
-        timeToLive = 0;
-        currentTxNode_ = kMasterNode;
-        nextTxNodeId_.fill(kMasterNode);
-        sentNewNodeRequest_ = false;
-        joinCountdown_ = 0;
-        savedRxAckValid_ = false;
-        savedRxAck_ = 0;
-        validRxSeqNum_ = false;
-        validRxPacket_ = false;
-        stats_ = NodeStats{};
-        emptyPacketCycle_ = 0;
-        tmpEmptyPacket_ = {};
-        tmpPacket_ = {};
-
-        rxQueue_.init();
-        nextRxEntry_ = rxQueue_.findFreePacket();
-        MB_ASSERT(nextRxEntry_ != nullptr, "node rx queue empty after init");
-        prevRxEntry_ = nullptr;
-
-        // reset() seeds the rx sequence numbers to kNoSeq (255, not 0).
-        txEngine_.init();
-
-        // Start out holding a harmless empty packet.
-        nextTxPacket_ = &tmpPacket_;
-        nextTxPacket_->protocolVersionAndPacketType = 0;
-        nextTxPacket_->dataSize1 = 0;
-        nextTxPacket_->dataSize2 = 0;
-        nextTxPacket_->node.srcNodeId = 0;
-
-        // Seed the join-backoff RNG from the unique id so nodes powering up
-        // together don't collide forever.
-        lcg_.reseed(static_cast<uint32_t>((uniqueId & 0xFFFFFFFF) ^ (uniqueId >> 32)));
-
-        initialised_ = true;
+        initState(uniqueId);
+        // The first pipelined slot has no preceding transfer to process.
+        nextRxEntry_->packet.protocolVersionAndPacketType = 0;
     }
 
     void reset() noexcept { init(uniqueId_); }
@@ -244,6 +210,44 @@ public:
     }
 
 private:
+    void initState(uint64_t uniqueId) noexcept {
+        ++session;
+        nodeId = kUnallocatedNode;
+        uniqueId_ = uniqueId;
+        timeToLive = 0;
+        currentTxNode_ = kMasterNode;
+        nextTxNodeId_.fill(kMasterNode);
+        sentNewNodeRequest_ = false;
+        joinCountdown_ = 0;
+        savedRxAckValid_ = false;
+        savedRxAck_ = 0;
+        validRxSeqNum_ = false;
+        validRxPacket_ = false;
+        stats_ = NodeStats{};
+        emptyPacketCycle_ = 0;
+        tmpEmptyPacket_ = {};
+        tmpPacket_ = {};
+
+        nextRxEntry_ = rxQueue_.startReceive(nextRxEntry_);
+        prevRxEntry_ = nullptr;
+
+        // reset() seeds the rx sequence numbers to kNoSeq (255, not 0).
+        txEngine_.init();
+
+        // Start out holding a harmless empty packet.
+        nextTxPacket_ = &tmpPacket_;
+        nextTxPacket_->protocolVersionAndPacketType = 0;
+        nextTxPacket_->dataSize1 = 0;
+        nextTxPacket_->dataSize2 = 0;
+        nextTxPacket_->node.srcNodeId = 0;
+
+        // Seed the join-backoff RNG from the unique id so nodes powering up
+        // together don't collide forever.
+        lcg_.reseed(static_cast<uint32_t>((uniqueId & 0xFFFFFFFF) ^ (uniqueId >> 32)));
+
+        initialised_ = true;
+    }
+
     // ---- receive ----------------------------------------------------------
 
     // Fast pass over the just-received packet: read the schedule and any ack
@@ -494,7 +498,8 @@ private:
                    (unsigned long long)uniqueId_);
             const uint32_t left = stats_.nodeLeftNw;
             const uint32_t joined = stats_.nodeJoinedNw;
-            reset();
+            // Unlike explicit init, this can run with the next DMA in flight.
+            initState(uniqueId_);
             stats_.nodeLeftNw = left + 1;
             stats_.nodeJoinedNw = joined;
         }

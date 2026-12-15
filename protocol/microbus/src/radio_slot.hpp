@@ -46,8 +46,16 @@ bool decode(F& frame, const Payload* bytes, bool fromMaster) {
 // passing nullptr for silence, a missed frame or a hardware CRC failure.
 template <typename F>
 struct ControllerSlot {
-    template <int N, int T>
-    bool begin(Master<N, F, T>& master, Payload& bytes) {
+    // Idle controllers only listen. A contention request opens a normal
+    // scheduling interval in which the actual join handshake takes place.
+    bool passive = false;
+    uint32_t discoveryUs = 0;
+    bool listening = false;
+    template <int N, int T, unsigned Slots>
+    bool begin(Master<N, F, T, Slots>& master, Payload& bytes) {
+        listening = passive && !discoveryUs && !master.numActiveNodes();
+        if (listening) return false;
+        discoveryUs = discoveryUs > F::slotUs ? discoveryUs - F::slotUs : 0;
         master.updateTimeUs(F::slotUs);
         if (master.currentTxNode != kMasterNode) return false;
         F* tx = nullptr;
@@ -55,9 +63,14 @@ struct ControllerSlot {
         encode(bytes, *tx);
         return true;
     }
-    template <int N, int T>
-    void receive(Master<N, F, T>& master, const Payload* bytes) {
+    template <int N, int T, unsigned Slots>
+    void receive(Master<N, F, T, Slots>& master, const Payload* bytes) {
         auto* p = master.rxBuffer();
+        if (listening) {
+            if (decode(*p, bytes, false) && packetType(p) == PacketType::NewNodeRequest)
+                discoveryUs = 500000;
+            return;
+        }
         const bool ok = decode(*p, bytes, false) &&
             (packetType(p) == PacketType::NewNodeRequest
                 ? master.currentTxNode == kUnallocatedNode
@@ -70,7 +83,20 @@ template <typename F>
 class AgentSlot {
     uint32_t next_ = 0;
     uint8_t remaining_ = 0;
+    uint64_t uid_ = 0;
+    uint32_t quietUs_ = 0, delayUs_ = 0, random_ = 0;
+    void backoff() {
+        random_ = random_ * 1664525u + 1013904223u;
+        delayUs_ = 100000u + (random_ >> 16);
+        quietUs_ = 0;
+    }
 public:
+    void enableWake(uint64_t uid) {
+        uid_ = uid;
+        random_ = uint32_t(uid) ^ uint32_t(uid >> 32);
+        backoff();
+    }
+
     // Synchronise using the timestamp of the controller's slot boundary
     // (hardware RX timestamp minus the calibrated on-air/IRQ delay).
     uint32_t nextBoundaryUs() const { return next_; }
@@ -83,6 +109,16 @@ public:
             late < -static_cast<int32_t>(F::slotUs / 10)) remaining_ = 0;
         next_ = nowUs + F::slotUs;
         const bool scheduled = node.isTxSlot();
+        if (uid_ && node.nodeId == kUnallocatedNode) {
+            quietUs_ += F::slotUs;
+            if (!remaining_ && quietUs_ >= delayUs_) {
+                F request{};
+                makeNewNodeRequest(&request, uid_);
+                encode(bytes, request);
+                backoff();
+                return true;
+            }
+        }
         if (!remaining_) return false;
         --remaining_;
         if (!scheduled) return false;
@@ -98,6 +134,7 @@ public:
         auto* p = node.rxBuffer();
         const bool ok = decode(*p, bytes, true);
         if (ok) {
+            quietUs_ = 0;
             next_ = boundaryUs + F::slotUs;
             // The first slot after reception was decided by an older
             // schedule. After loss of sync, listen through that slot.

@@ -2,6 +2,7 @@
 
 #include "microbus/src/wireless.hpp"
 #include <new>
+#include "power.hpp"
 
 namespace microbus::wireless {
 
@@ -50,39 +51,96 @@ public:
     }
 };
 
-// Allow for radio turnaround and SPI loading on the G030. The two
-// alternatives share RAM and are reconstructed on every role change.
-using BoardFrame = Frame<32, 1000, 4>;
-using BoardAgent = Agent<BoardFrame, true>;
-using BoardController = Controller<2, BoardFrame, 1, true>;
-
-class Board {
+// Drivers must release the bus and stop DMA before changing the active role.
+template <typename Profile, typename Endpoint>
+class WirelessBoard {
+public:
+    using FrameType = typename Profile::Radio;
+    using AgentBase = Agent<FrameType, Profile>;
+    using ControllerType = Controller<Profile::agents, FrameType, Profile::depth, Profile>;
+    struct AgentType : AgentBase {
+        Endpoint fields;
+        bool enabled = false;
+        void service() { AgentBase::service(enabled ? &fields : nullptr); }
+    };
+private:
     union {
-        BoardController controller_;
-        BoardAgent agent_;
+        ControllerType controller_;
+        AgentType agent_;
+        Packet probe_;
     };
     Role role_ = Role::Listening;
+    bool awaitingRadio_ = false;
+    uint32_t nextRadioUs_ = 0;
 public:
-    Board() {}
-    Board(const Board&) = delete;
-    Board& operator=(const Board&) = delete;
+    WirelessBoard() : probe_{} {}
+    ~WirelessBoard() requires (!std::is_trivially_destructible_v<AgentType>) {
+        select(Role::Listening, 0);
+    }
+    ~WirelessBoard() = default;
+    WirelessBoard(const WirelessBoard&) = delete;
+    WirelessBoard& operator=(const WirelessBoard&) = delete;
     Role role() const { return role_; }
-    BoardController& controller() { return controller_; }
-    BoardAgent& agent() { return agent_; }
+    ControllerType& controller() { return controller_; }
+    AgentType& agent() { return agent_; }
+    Packet& probe() { return probe_; }
 
-    void select(Role next, uint64_t uid) {
+    void select(Role next, uint64_t uid, Power* power = nullptr,
+                const typename Endpoint::Table* diagnostics = nullptr) {
         if (next == role_) return;
-        if (role_ == Role::Controller) controller_.~BoardController();
-        if (role_ == Role::Agent) agent_.~BoardAgent();
-        if (next == Role::Controller) {
-            new (&controller_) BoardController{};
-            controller_.init(uid);
-        }
-        if (next == Role::Agent) {
-            new (&agent_) BoardAgent{};
-            agent_.init(uid);
+        if (role_ == Role::Controller) controller_.~ControllerType();
+        if (role_ == Role::Agent) agent_.~AgentType();
+        switch (next) {
+            case Role::Listening:
+                new (&probe_) Packet{};
+                break;
+            case Role::Controller:
+                new (&controller_) ControllerType{};
+                controller_.init(uid);
+                controller_.slot.passive = true;
+                break;
+            case Role::Agent:
+                new (&agent_) AgentType{};
+                agent_.init(uid, 1, power != nullptr);
+                agent_.enabled = power != nullptr;
+                if (power) agent_.fields.init(*power, uid, diagnostics);
+                agent_.slot.enableWake(uid);
+                break;
         }
         role_ = next;
+        awaitingRadio_ = false;
+    }
+
+    void resetRadio(uint32_t nowUs) {
+        awaitingRadio_ = false;
+        nextRadioUs_ = nowUs;
+    }
+    bool radioDue(uint32_t nowUs) const {
+        return role_ != Role::Listening && int32_t(nowUs - nextRadioUs_) >= 0;
+    }
+
+    // Close a missing reply exactly once. A late foreground loop skips
+    // missed deadlines instead of transmitting several frames back to back.
+    bool beginRadio(Payload& out, uint32_t nowUs) {
+        if (awaitingRadio_) receiveRadio(nullptr, nowUs);
+        if (role_ == Role::Listening) return false;
+        if (nowUs - nextRadioUs_ >= FrameType::slotUs) nextRadioUs_ = nowUs;
+        nextRadioUs_ += FrameType::slotUs;
+        const bool send = role_ == Role::Controller
+            ? controller_.slot.begin(controller_.radio, out)
+            : agent_.slot.begin(agent_.radio, out, nowUs);
+        awaitingRadio_ = !send;
+        return send;
+    }
+    void receiveRadio(const Payload* data, uint32_t boundaryUs) {
+        if (!awaitingRadio_) return;
+        awaitingRadio_ = false;
+        if (role_ == Role::Controller) {
+            controller_.slot.receive(controller_.radio, data);
+        } else {
+            agent_.slot.receive(agent_.radio, data, boundaryUs);
+            if (data) nextRadioUs_ = agent_.slot.nextBoundaryUs();
+        }
     }
     void service() {
         if (role_ == Role::Controller) controller_.service();

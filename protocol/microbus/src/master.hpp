@@ -40,7 +40,8 @@ namespace microbus {
 // Like Node, it supports a full-duplex pipelined link and a half-duplex link.
 // MaxRxPacketEntries sizes the receive queue at compile time.
 // ===========================================================================
-template <int MaxRxPacketEntries, typename Packet = microbus::Packet, int TxEntries = 20>
+template <int MaxRxPacketEntries, typename Packet = microbus::Packet, int TxEntries = 20,
+          unsigned MemberSlots = kMaxNodes>
 class Master {
     using PacketEntry = FrameEntry<Packet>;
 public:
@@ -94,7 +95,7 @@ public:
 
     // ---- lifecycle (main thread) -----------------------------------------
 
-    void init(uint8_t numTxNodesScheduled, Membership* members = nullptr,
+    void init(uint8_t numTxNodesScheduled, MemberTable<MemberSlots>* members = nullptr,
               uint8_t limit = kMaxNodes - 1) noexcept {
         MB_ASSERT(numTxNodesScheduled && numTxNodesScheduled <= Packet::slots, "invalid schedule");
         if (!numTxNodesScheduled || numTxNodesScheduled > Packet::slots) return;
@@ -113,9 +114,9 @@ public:
         txEngine_.init(&activeTxNodes_);
 
         // Rx path.
-        rxQueue_.init();
-        nextRxEntry_ = rxQueue_.findFreePacket();
-        MB_ASSERT(nextRxEntry_ != nullptr, "master rx queue empty after init");
+        nextRxEntry_ = rxQueue_.startReceive(nextRxEntry_);
+        // The first pipelined slot has no preceding transfer to process.
+        nextRxEntry_->packet.protocolVersionAndPacketType = 0;
         prevRxEntry_ = nullptr;
         validRxPacket_ = false;
         validRxSeqNum_ = false;
@@ -236,7 +237,7 @@ private:
         // Join requests use a sentinel ID. Only data and ACKs index peer state.
         const PacketType type = packetType(rxPacket);
         if (type == PacketType::NodeData || type == PacketType::NodeEmpty) {
-            if (rxPacket->node.srcNodeId >= kMaxNodes) return;
+            if (rxPacket->node.srcNodeId >= MemberSlots) return;
             if (nodeTtl_[rxPacket->node.srcNodeId] > 0) {
                 nwManager_.recordRxPacket(nodeTtl_.data(), rxPacket->node.srcNodeId);
             }

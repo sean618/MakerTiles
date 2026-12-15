@@ -30,15 +30,25 @@ class RxQueue {
 public:
     static_assert(MaxPackets > 2, "RxQueue needs at least 3 slots");
 
-    void init() noexcept {
-        // Reset may interrupt the application while it reads the front packet.
-        PacketEntry* borrowed = frontBorrowed_ ? *queue_.front() : nullptr;
+    // A new queue is already empty. On a live link the previous slot may
+    // have armed DMA before a timeout was detected. Keep that same target.
+    PacketEntry* startReceive(PacketEntry* current) noexcept {
+        if (current) {
+            reset(current);
+            return current;
+        }
+        pool_[0].inUse = true;
+        return &pool_[0];
+    }
+
+    // Only ownership changes. DMA and the application can both be using
+    // packet bytes during reset. The next receive overwrites a free slot.
+    void reset(PacketEntry* receiving = nullptr) noexcept {
         for (auto& entry : pool_) {
-            if (&entry != borrowed) entry = {};
+            entry.inUse = &entry == receiving || &entry == borrowed_;
         }
         queue_.clear();
-        if (borrowed) queue_.push(borrowed);
-        maxLevel_ = 0;
+        if (borrowed_) queue_.push(borrowed_);
     }
 
     // Reserve a free pool slot to receive the next packet into. Returns nullptr
@@ -59,16 +69,12 @@ public:
     // Hand a received data packet to the application queue (keeps it in use).
     void addDataPacket(PacketEntry* entry) noexcept {
         queue_.push(entry);
-        if (queue_.size() > maxLevel_) {
-            maxLevel_ = queue_.size();
-        }
     }
 
     // Invalidate every queued packet from a node that has left (tombstone).
     void removeAllPackets(NodeId nodeId) noexcept {
-        PacketEntry* borrowed = frontBorrowed_ ? *queue_.front() : nullptr;
-        queue_.forEachLive([borrowed, nodeId](PacketEntry*& slot) {
-            if (slot != nullptr && slot != borrowed && slot->packet.node.srcNodeId == nodeId) {
+        queue_.forEachLive([this, nodeId](PacketEntry*& slot) {
+            if (slot != nullptr && slot != borrowed_ && slot->packet.node.srcNodeId == nodeId) {
                 slot->inUse = false;
                 slot = nullptr;
             }
@@ -88,7 +94,7 @@ public:
             if (entry == nullptr) {
                 queue_.pop();  // discard a tombstone and keep looking
             } else {
-                frontBorrowed_ = true;
+                borrowed_ = entry;
                 return &entry->packet;
             }
         }
@@ -96,7 +102,7 @@ public:
 
     // End a serialized forwarding attempt without consuming the packet.
     // A subsequent disconnect can now reclaim it like any other queued data.
-    void defer() noexcept { frontBorrowed_ = false; }
+    void defer() noexcept { borrowed_ = nullptr; }
 
     // Release the front data packet back to the pool. Call only after a
     // successful peek (so the front is known non-null).
@@ -107,7 +113,7 @@ public:
         if (front == nullptr || *front == nullptr) {
             return false;
         }
-        frontBorrowed_ = false;
+        borrowed_ = nullptr;
         (*front)->inUse = false;
         queue_.pop();
         return true;
@@ -116,8 +122,7 @@ public:
 private:
     std::array<PacketEntry, MaxPackets> pool_{};
     RingBuffer<PacketEntry*, MaxPackets> queue_{};
-    bool frontBorrowed_ = false;
-    uint8_t maxLevel_ = 0;
+    PacketEntry* borrowed_ = nullptr;
 };
 
 }  // namespace microbus

@@ -43,7 +43,6 @@ void compareFifo() {
 
 void checkReceivePool() {
     RxQueue<5> queue{};
-    queue.init();
     for (int cycle = 0; cycle < 100; ++cycle) {
         for (NodeId id : {1, 2, 1, 3}) {
             auto* entry = queue.findFreePacket();

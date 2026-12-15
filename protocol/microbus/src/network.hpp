@@ -65,37 +65,50 @@ inline constexpr uint8_t kMaxJoinBackoff = kMaxNodes / 2;
 
 // Optional storage supplied by bridge masters. A generation changes even
 // when the same tile rejoins before the forwarding loop runs again.
-struct Membership {
+struct MembershipState {
     struct Peer {
         uint64_t uid = 0;
         uint32_t generation = 0;
     };
-    std::array<Peer, kMaxNodes> peers{};
     uint32_t revision = 0;
     NodeId controller = 0;
 };
 
+template <unsigned Slots>
+struct MemberTable : MembershipState {
+    static_assert(Slots > 1 && Slots <= kMaxNodes);
+    std::array<Peer, Slots> peers{};
+};
+
+using Membership = MemberTable<kMaxNodes>;
+
+// Only storage depends on capacity. Both masters on a bridge share the
+// same join, renewal and removal code.
 class NetworkManager {
 public:
-    void init(NodeQueue* activeNodes, Membership* members = nullptr,
+    template <unsigned Slots = kMaxNodes>
+    void init(NodeQueue* activeNodes, MemberTable<Slots>* members = nullptr,
               uint8_t limit = kMaxNodes - 1) noexcept {
         numPending_ = nextResponse_ = 0;
         ttlAccumUs_ = 0;
-        limit_ = limit;
+        limit_ = std::min<uint8_t>(limit, Slots - 1);
         activeNodes_ = activeNodes;
+        slots_ = Slots;
         members_ = members;
+        peers_ = members ? members->peers.data() : nullptr;
         if (members_) {
-            members_->peers = {};
+            members->peers = {};
             members_->controller = 0;
             ++members_->revision;
         }
     }
 
     void forget(NodeId id) noexcept {
+        if (id >= slots_) return;
         removePending(id);
         if (members_) {
             if (members_->controller == id) members_->controller = 0;
-            members_->peers[id] = {};
+            peers_[id] = {};
             ++members_->revision;
         }
     }
@@ -104,6 +117,7 @@ public:
     // join complete.
     void recordRxPacket(uint8_t nodeTtl[kMaxNodes], NodeId rxNodeId) noexcept {
         MB_ASSERT(rxNodeId < kMaxNodes, "rxNodeId out of range");
+        if (rxNodeId >= slots_) return;
         nodeTtl[rxNodeId] = kMasterMaxTtl;
         if (numPending_ > 0 && removePending(rxNodeId, true)) {
             MB_LOG("Node:%u - fully joined\n", rxNodeId);
@@ -115,7 +129,7 @@ public:
         for (uint8_t i = 0; i < numPending_; ++i) {
             if (pendingNodeId_[i] == nodeId) {
                 if (joined && members_) {
-                    members_->peers[nodeId] = {pendingUniqueId_[i], ++members_->revision};
+                    peers_[nodeId] = {pendingUniqueId_[i], ++members_->revision};
                 }
                 MB_ASSERT(pendingUniqueId_[i] > 0, "pending entry has no uniqueId");
                 for (uint8_t j = i; j + 1 < numPending_; ++j) {
@@ -151,7 +165,7 @@ public:
             return;
         }
         NodeId nodeId = kInvalidNode;
-        for (NodeId id = kFirstNode; id < kMaxNodes; ++id) {
+        for (NodeId id = kFirstNode; id < slots_; ++id) {
             if (nodeTtl[id] == 0) {
                 nodeId = id;
                 break;
@@ -223,8 +237,8 @@ public:
         uint8_t written = 0;
         // Narrow frames may only fit one or two assignments.
         for (uint8_t n = 0; n < numPending_; ++n) {
-            const uint8_t i = nextResponse_ % numPending_;
-            nextResponse_ = (i + 1) % numPending_;
+            const uint8_t i = unsigned(nextResponse_) % numPending_;
+            nextResponse_ = (i + 1u) % numPending_;
             if (pendingUniqueId_[i] > 0) {
                 MB_LOG_NETWORK_CONT(" %u:0x%llx,", pendingNodeId_[i],
                                     (unsigned long long)pendingUniqueId_[i]);
@@ -255,7 +269,9 @@ private:
     uint8_t limit_ = kMaxNodes - 1;
     uint8_t nextResponse_ = 0;
     uint8_t numPending_ = 0;
-    Membership* members_ = nullptr;
+    uint8_t slots_ = kMaxNodes;
+    MembershipState* members_ = nullptr;
+    MembershipState::Peer* peers_ = nullptr;
     NodeQueue* activeNodes_ = nullptr;
     uint32_t ttlAccumUs_ = 0;
 };

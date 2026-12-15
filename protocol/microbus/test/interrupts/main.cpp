@@ -36,14 +36,13 @@ void checkPayload(const Packet* packet, uint8_t value) {
 }
 
 void resetDuringRead() {
-    rx.init();
     // An interrupt on the empty return path must leave the new packet queued.
     pendingInterrupt = [] { publish(1); };
     assert(!rx.peekNextDataPacket());
     assert(!pendingInterrupt);
     publish(2);
     pendingInterrupt = [] {
-        rx.init();
+        rx.reset();
         publish(3);
         publish(4);
         assert(!rx.findFreePacket());
