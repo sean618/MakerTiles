@@ -5,6 +5,7 @@ project(makertiles_system LANGUAGES C)
 #   microbus            -> microbus_unit          (unit tests, host)
 #   FieldProtocol       -> fieldprotocol_unit      (unit tests, mock microbus)
 #                          + masterNodeSystem.so   (loaded by the Python daemon)
+#   tests/firmware      -> production board modules with host peripherals
 #   tests/system        -> system_integration      (full C stack, real microbus)
 #   daemon              -> python_unit             (protocol encode/decode)
 #                          python_integration       (daemon driving the C lib)
@@ -17,6 +18,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/prot
 
 add_subdirectory(protocol/microbus)
 add_subdirectory(protocol/fieldprotocol)
+add_subdirectory(tests/firmware)
 add_subdirectory(tests/system)
 
 # ---------------------------------------------------------------------------
