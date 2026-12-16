@@ -24,7 +24,11 @@ const editor = CodeMirror($('editor'), {
   value: `import time
 
 # Studio connects the boards and provides tiles.
-sensor = tiles.temperatureSensor
+sensor = getattr(tiles, "temperatureSensor", None)
+if isinstance(sensor, list):
+    sensor = next((s for s in sensor if s.online), None)
+if not sensor or not sensor.online:
+    raise SystemExit("Connect or wake a Temperature board.")
 
 while True:
     temp = sensor.read_fresh("temperature")
@@ -46,6 +50,65 @@ editor.on('change', () => { $('dirty').hidden = editor.isClean(); });
 window.onbeforeunload = event => {
   if (!editor.isClean()) event.preventDefault();
 };
+
+// Store independent sizes for the side-by-side and stacked board layouts.
+// CSS clamps them to keep both neighbouring panes usable after a window resize.
+const stacked = matchMedia('(max-width: 920px)');
+function setupSplitter(handle, pane) {
+  const boards = handle.id === 'boardsSplit';
+  let horizontal, property, drag;
+  const size = () => horizontal ? pane.offsetHeight : pane.offsetWidth;
+  const coordinate = event => horizontal ? event.clientY : event.clientX;
+
+  function configure() {
+    horizontal = !boards || stacked.matches;
+    property = boards ? (horizontal ? '--boards-height' : '--boards-width') : '--console-height';
+    handle.setAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical');
+    const saved = Number(localStorage.getItem(property));
+    if (saved > 0) resize(saved);
+  }
+  function resize(pixels) {
+    handle.parentElement.style.setProperty(property, Math.max(0, pixels) + 'px');
+  }
+  function save() {
+    localStorage.setItem(property, size());
+  }
+  function reset() {
+    handle.parentElement.style.removeProperty(property);
+    localStorage.removeItem(property);
+  }
+  handle.onpointerdown = event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    handle.setPointerCapture(event.pointerId);
+    drag = {id: event.pointerId, edge: size() + coordinate(event)};
+  };
+  handle.onpointermove = event => {
+    if (drag?.id === event.pointerId) resize(drag.edge - coordinate(event));
+  };
+  handle.onlostpointercapture = () => {
+    drag = null;
+    save();
+  };
+  handle.ondblclick = reset;
+  handle.onkeydown = event => {
+    if (event.key === 'Enter') return reset();
+    const keys = horizontal ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    resize(size() + (event.key === keys[0] ? 20 : -20));
+    save();
+  };
+  configure();
+  if (boards) stacked.addEventListener('change', configure);
+  new ResizeObserver(() => {
+    const total = horizontal ? handle.parentElement.clientHeight : handle.parentElement.clientWidth;
+    handle.setAttribute('aria-valuenow', Math.round(100 * size() / total));
+    handle.setAttribute('aria-valuetext', size() + ' pixels');
+  }).observe(pane);
+}
+setupSplitter($('consoleSplit'), $('output'));
+setupSplitter($('boardsSplit'), $('inspector'));
+new ResizeObserver(() => editor.refresh()).observe($('editor'));
 
 const icons = {
   temperatureSensor: 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 10v8',
@@ -118,7 +181,7 @@ async function refresh() {
     $('mode').textContent = state.preview ? 'Preview · Simulated' : 'USB · Hardware';
     $('status').textContent = state.status;
     $('status').classList.toggle('online', state.status === 'Running');
-    $('run').disabled = !state.boards || ['Running', 'Stopping'].includes(state.status);
+    $('run').disabled = ['Running', 'Stopping'].includes(state.status);
     $('stop').disabled = state.status !== 'Running';
     const log = $('output');
     if (log.textContent !== state.output) {
@@ -132,6 +195,7 @@ async function refresh() {
   } catch (err) {
     $('mode').textContent = 'Disconnected';
     $('run').disabled = $('stop').disabled = true;
+    $('count').textContent = '0';
     $('boards').textContent = err.message;
     signature = null;
     boards = [];
@@ -146,7 +210,7 @@ for (const action of ['run', 'stop', 'clear']) {
     try {
       await api(action, action === 'run' ? {code: editor.getValue(), name: $('filename').textContent} : {});
     } catch (err) { alert(err.message); }
-    finally { $(action).disabled = false; }
+    finally { if (action === 'clear') $('clear').disabled = false; }
   };
 }
 

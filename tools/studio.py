@@ -35,9 +35,38 @@ def valid_name(name):
     return isinstance(name, str) and re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_. -]{0,95}\.py', name)
 
 
+class ScriptStore:
+    """Keep filesystem operations separate from the worker lifecycle."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.lock = threading.Lock()
+
+    def names(self):
+        return sorted(p.name for p in self.folder.glob('*.py')
+                      if valid_name(p.name) and not p.is_symlink() and p.is_file())
+
+    def save(self, name, code, overwrite):
+        path = self.folder / name
+        with self.lock:
+            if path.exists() and not overwrite:
+                return {'exists': True}
+            with tempfile.TemporaryDirectory(dir=self.folder) as staging:
+                temp = Path(staging) / name
+                temp.write_text(code, encoding='utf8')
+                os.replace(temp, path)
+        return {}
+
+    def load(self, name):
+        path = self.folder / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_REQUEST:
+            raise ValueError('Script unavailable or too large')
+        return path.read_text(encoding='utf8')
+
+
 class Studio:
     def __init__(self, folder, preview, port=None):
-        self.folder = folder
+        self.scripts = ScriptStore(folder)
         self.preview = preview
         self.port = port
         self.lock = threading.Lock()
@@ -88,7 +117,7 @@ class Studio:
                 self.status = 'Stopped'
             connected = self.boards is not None
             if not connected:
-                self.message += ' · retrying'
+                self.message = self.message.removesuffix(' · retrying') + ' · retrying'
             else:
                 self.message = 'Reconnecting…'
             self.boards = self.process = None
@@ -99,7 +128,7 @@ class Studio:
             for line in stream:
                 with self.lock:
                     self.boards = json.loads(line)
-                    self.message = ''
+                    self.message = '' if self.boards else 'No boards connected. Waiting for USB…'
 
     def read_output(self, process):
         decoder = codecs.getincrementaldecoder('utf8')('replace')
@@ -127,6 +156,31 @@ class Studio:
             self.stop()
         self.thread.join(3)
 
+    def run(self, name, code):
+        # Called under the state lock. Reject a second run before touching the
+        # console or the one-shot worker, even if the boards just went offline.
+        if self.status in ('Running', 'Stopping'):
+            raise ValueError('Wait for the current script to finish')
+        if self.boards is None or self.process.stdin.closed or self.process.poll() is not None:
+            self.output = 'Studio is reconnecting. Wait for discovery, then press Run again.\n'
+            return
+        if not any(board['online'] for board in self.boards):
+            self.output = ('All boards are asleep. Wake a board, then press Run again.\n'
+                           if self.boards else
+                           'No boards connected. Connect a MakerTiles board, then press Run again.\n')
+            self.status = 'Ready'
+            return
+
+        request = json.dumps(dict(name=name, code=code), ensure_ascii=False).encode() + b'\n'
+        try:
+            self.process.stdin.write(request)
+            self.process.stdin.close()
+        except BrokenPipeError:
+            self.output = 'Lost the connection to the worker. Reconnect and press Run again.\n'
+            return
+        self.output = ''
+        self.status = 'Running'
+
     def action(self, action, data):
         name = data.get('name')
         code = data.get('code')
@@ -134,33 +188,18 @@ class Studio:
             raise ValueError('Use a simple .py filename starting with a letter, number or underscore.')
         if action in ('save', 'run') and not isinstance(code, str):
             raise ValueError('Missing Python code')
+        if action == 'list':
+            return self.scripts.names()
+        if action == 'save':
+            return self.scripts.save(name, code, data.get('overwrite') is True)
+        if action == 'load':
+            return self.scripts.load(name)
         with self.lock:
             if action == 'state':
                 return dict(preview=self.preview, boards=self.boards, message=self.message,
                             output=self.output, status=self.status)
-            if action == 'list':
-                return sorted(p.name for p in self.folder.glob('*.py')
-                              if valid_name(p.name) and p.is_file() and not p.is_symlink())
-            if action == 'save':
-                path = self.folder / name
-                if path.exists() and not data.get('overwrite'):
-                    return {'exists': True}
-                with tempfile.TemporaryDirectory(dir=self.folder) as staging:
-                    temp = Path(staging) / name
-                    temp.write_text(code, encoding='utf8')
-                    os.replace(temp, path)
-            elif action == 'load':
-                path = self.folder / name
-                if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_REQUEST:
-                    raise ValueError('Script unavailable or too large')
-                return path.read_text(encoding='utf8')
-            elif action == 'run':
-                if self.boards is None or self.process.stdin.closed or self.process.poll() is not None:
-                    raise ValueError('Wait for the worker to be ready')
-                self.process.stdin.write(json.dumps(dict(name=name, code=code)).encode() + b'\n')
-                self.process.stdin.close()
-                self.output = ''
-                self.status = 'Running'
+            if action == 'run':
+                self.run(name, code)
             elif action == 'stop':
                 if self.status == 'Running':
                     self.stop()

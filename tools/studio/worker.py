@@ -37,30 +37,52 @@ def snapshot(manager):
     return boards
 
 
-def connect(port):
-    from makertiles.connection import Connection
-    logger = logging.getLogger('studio')
-    connection = Connection()
-    connection.set_logger(logger)
-    if not connection.open_port(port or None):
-        raise ConnectionError('Cannot open USB port')
-    manager = BoardManager(logger, connection, max_requests=4)
-    if manager.start() is None:
-        raise ConnectionError('USB discovery failed')
-    return manager
-
-
-def inspect_boards(manager, channel):
+def start_usb(manager, port, channel):
+    # An empty snapshot lets Studio report missing hardware while discovery retries.
     while True:
         try:
+            opened = manager.connection.open_port(port or None)
+        except ConnectionError:
+            channel.sendall(b'[]\n')
+            time.sleep(3)
+            continue
+        if not opened:
+            raise ConnectionError('Cannot open USB port')
+        break
+    if manager.start() is None:
+        raise ConnectionError('USB discovery failed')
+
+
+def inspect_boards(manager, channel, port):
+    try:
+        if manager.connection is not None:
+            start_usb(manager, port, channel)
+        while True:
             if manager.update_connected_tiles() is None:
                 raise ConnectionError('USB discovery failed')
             channel.sendall(json.dumps(snapshot(manager)).encode() + b'\n')
-        except Exception:
-            traceback.print_exc()
-            # Discard the daemon's threads and outstanding USB requests together.
-            os._exit(2)
-        time.sleep(1)
+            time.sleep(1)
+    except (ConnectionError, ValueError) as exc:
+        print(f'Board connection failed: {exc}', file=sys.stderr, flush=True)
+        os._exit(2)
+    except Exception:
+        traceback.print_exc()
+        # Discard the daemon's threads and outstanding USB requests together.
+        os._exit(2)
+
+
+def run_script(request, tiles):
+    name, code = request['name'], request['code']
+    sys.argv = [name]
+    linecache.cache[name] = (len(code), None, code.splitlines(True), name)
+    try:
+        exec(compile(code, name, 'exec'), {'__name__': '__main__', '__file__': name,
+                                          'tiles': tiles})
+    except Exception as exc:
+        # Keep the user's traceback, including the original source line, without
+        # the worker's launch and exec frames.
+        traceback.print_exception(type(exc), exc, exc.__traceback__.tb_next)
+        raise SystemExit(1) from None
 
 
 def main():
@@ -70,14 +92,14 @@ def main():
         from preview import PreviewBoardManager
         manager = PreviewBoardManager()
     else:
-        manager = connect(port)
-    threading.Thread(target=inspect_boards, args=(manager, channel), daemon=True).start()
+        from makertiles.connection import Connection
+        logger = logging.getLogger('studio')
+        connection = Connection()
+        connection.set_logger(logger)
+        manager = BoardManager(logger, connection, max_requests=4)
+    threading.Thread(target=inspect_boards, args=(manager, channel, port), daemon=True).start()
     request = json.loads(sys.stdin.buffer.readline())
-    name, code = request['name'], request['code']
-    sys.argv = [name]
-    linecache.cache[name] = (len(code), None, code.splitlines(True), name)
-    exec(compile(code, name, 'exec'), {'__name__': '__main__', '__file__': name,
-                                      'tiles': manager.ui_tiles})
+    run_script(request, manager.ui_tiles)
 
 
 if __name__ == '__main__':

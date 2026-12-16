@@ -51,6 +51,11 @@ the SSH tunnel accordingly.
 
 ### Working with scripts
 
+- Drag the divider above Console or beside Boards to resize the panels.
+  On narrow screens, Boards sits below the editor and its divider moves
+  vertically. Focus a divider and use the arrow keys for keyboard control.
+  Double-click or press Enter to reset it. The browser remembers panel sizes.
+
 - The editor starts with an example for one Temperature board. Scripts
   already have `tiles` from the daemon. Avoid calling `makertiles.start()`
   again. Click a field to insert its Python expression. For duplicate boards,
@@ -61,6 +66,9 @@ the SSH tunnel accordingly.
   It labels streams, arrays and write-only fields. Sleeping boards retain
   their field names. Hover a field for its Python path and write access.
 - **Run** (Ctrl/⌘ + Enter) executes the editor contents without saving.
+  Studio requires at least one online board, even for plain Python. If none
+  are online, it prints a message in Console and keeps scanning. Connect or
+  wake a board and press Run again. Preview provides simulated boards.
   One script runs at a time. The console shows the last 32,000 characters of
   stdout and stderr. Interactive stdin is unavailable. Closing the browser
   leaves the script running. **Stop** kills the worker immediately, so Python

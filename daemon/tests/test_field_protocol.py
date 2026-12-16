@@ -190,3 +190,40 @@ def test_rx_thread_stops_on_disconnect_but_not_timeout():
     connection.read.side_effect = [[], None]
     RxManager(connection, Mock(), Mock(), Mock())._process_rx()
     assert connection.read.call_count == 2
+
+
+def test_partial_discovery_retries_before_publishing_and_skips_unreadable_fields():
+    from makertiles import board, board_manager
+
+    manager = board_manager.BoardManager(Mock())
+    manager.connected_nodes = [3]
+    manager.send_get_connected_nodes_request = lambda event: event.set()
+
+    def info(node, event):
+        tile = manager.tiles[node]
+        tile.name, tile.full_name, tile.num_fields = 'sensor', 'sensor_1', 3
+        event.set()
+
+    def descriptor(node, index, event):
+        if index != 2 or complete:
+            field = board.Field(index)
+            field.name, field.span, field.start_field = f'f{index}', 1, index
+            field.gettable = index != 1
+            field.streaming = index == 2
+            manager.tiles[node].fields[index] = field
+        event.set()
+
+    manager.send_get_tile_info_request = info
+    manager.send_get_field_info_request = descriptor
+    manager.send_get_fields_request = Mock(side_effect=lambda *args: args[-1].set())
+    complete = False
+    manager.update_connected_tiles()
+    assert 3 not in manager.tiles
+    assert not hasattr(manager.ui_tiles, 'sensor')
+    manager.send_get_fields_request.assert_not_called()
+
+    complete = True
+    manager.update_connected_tiles()
+    assert manager.ui_tiles.sensor.online
+    assert manager.send_get_fields_request.call_count == 1
+    assert manager.send_get_fields_request.call_args.args[:3] == (3, 0, 1)

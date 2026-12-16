@@ -40,8 +40,7 @@ h1 {
 #mode { margin-left: auto; padding: 7px 14px }
 main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(350px, 30%, 470px);
-  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) 18px clamp(280px, var(--boards-width, 30%), 100% - 550px);
   padding: 20px;
   height: calc(100dvh - 76px);
   min-height: 570px;
@@ -55,7 +54,7 @@ section, aside, dialog {
 }
 .workspace {
   display: grid;
-  grid-template-rows: 68px 42px minmax(0, 1fr) 46px 23%;
+  grid-template-rows: 68px 42px minmax(0, 1fr) 12px 46px clamp(64px, var(--console-height, 23%), 100% - 305px);
 }
 nav, .bar { gap: 10px; padding: 0 18px; border-bottom: 1px solid var(--border) }
 button, input, select {
@@ -100,7 +99,7 @@ svg {
 }
 b, #dirty, .console svg { color: var(--accent); font: 600 14px var(--mono) }
 small, footer, #hint { font-weight: 450; color: var(--muted); font-size: 12px }
-.console { border-top: 1px solid var(--border); padding-left: 18px; gap: 9px }
+.console { padding-left: 18px; gap: 9px }
 #status:not(.online) { background: #e9eff3; color: var(--muted) }
 #clear { background: none; border: none; padding: 6px; color: var(--muted) }
 #clear:hover { color: var(--accent) }
@@ -113,6 +112,27 @@ pre {
   font: 14px/1.65 var(--mono);
 }
 pre:empty::before { content: 'Run a script to see its output here.'; color: var(--muted) }
+
+/* The handles occupy their own grid tracks, outside scrollable content. */
+.splitter {
+  display: grid;
+  place-items: center;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+.splitter::before {
+  content: '';
+  width: 42px;
+  height: 4px;
+  border-radius: 2px;
+  background: #b4c7cf;
+}
+.splitter[aria-orientation="vertical"] { cursor: col-resize }
+.splitter[aria-orientation="vertical"]::before { width: 4px; height: 42px }
+.splitter:is(:hover, :focus-visible, :active)::before { background: var(--accent) }
+.splitter:active { background: var(--tint) }
+#consoleSplit { background-color: #f7fafb; border-top: 1px solid var(--border) }
 
 /* Python editor */
 #editor { overflow: hidden }
@@ -189,9 +209,14 @@ form input, select { width: 100%; font: 14px var(--mono) }
 form div { justify-content: flex-end; gap: 10px }
 
 @media (max-width: 920px) {
-  main { display: flex; flex-direction: column; height: auto; padding: 10px }
-  .workspace { height: 75dvh; min-height: 510px }
-  aside { min-height: 340px }
+  main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 24px clamp(260px, var(--boards-height, 46%), 100% - 500px);
+    padding: 10px;
+    height: max(1060px, 140dvh);
+  }
+  #consoleSplit { position: relative }
+  #consoleSplit::after { content: ''; position: absolute; inset: -6px 0; z-index: 5 }
 }
 @media (max-width: 550px) {
   header { padding: 0 12px; height: 64px }

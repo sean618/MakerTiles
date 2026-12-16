@@ -22,10 +22,16 @@
     <div class="bar"><span class="tab"><b>&lt;/&gt;</b><span id="filename">monitor.py</span><i id="dirty" hidden>●</i></span>
       <span class="spacer"></span><small id="cursor"></small><small>Python 3</small></div>
     <div id="editor"></div>
+    <div class="splitter" id="consoleSplit" role="separator" tabindex="0"
+         aria-label="Resize console" aria-controls="output" aria-orientation="horizontal"
+         title="Drag to resize the console. Double-click to reset."></div>
     <div class="bar console"><svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></svg> Console <small id="status">Ready</small><div class="spacer"></div><button id="clear">Clear</button></div>
     <pre id="output" tabindex="0"></pre>
   </section>
-  <aside>
+  <div class="splitter" id="boardsSplit" role="separator" tabindex="0"
+       aria-label="Resize boards" aria-controls="inspector" aria-orientation="vertical"
+       title="Drag to resize boards. Double-click to reset."></div>
+  <aside id="inspector">
     <h2>Boards <span id="count">0</span></h2>
     <label class="search">
       <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>

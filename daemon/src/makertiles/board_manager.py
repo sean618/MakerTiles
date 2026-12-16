@@ -152,9 +152,11 @@ class BoardManager:
         request_events = {}
         for node_id in nodes:
             for field_idx in range(0, self.tiles[node_id].num_fields):
+                field = self.tiles[node_id].fields[field_idx]
+                if not field.gettable or field.streaming:
+                    continue
                 event = threading.Event()
                 request_events[node_id, field_idx] = event
-                field = self.tiles[node_id].fields[field_idx]
                 self.send_get_fields_request(node_id, field.start_field, field.span, event)
         for (node_id, field_idx), event in request_events.items():
             response_received = event.wait(1.0)
@@ -199,10 +201,14 @@ class BoardManager:
             self._remove_ui_board(tile)
 
         self._get_multi_board_field_info(new_nodes)
-        try:
-            self._get_multi_board_field_data(new_nodes)
-        except:
-            pass
+        # A partial descriptor table cannot safely map flat field indices.
+        # Leave the node undiscovered so the next scan retries it.
+        for node_id in list(new_nodes):
+            tile = self.tiles[node_id]
+            if any(index not in tile.fields for index in range(tile.num_fields)):
+                self._remove_board(node_id)
+                new_nodes.remove(node_id)
+        self._get_multi_board_field_data(new_nodes)
 
         # Create UI objects for new nodes
         self._create_ui_tiles(new_nodes)
@@ -224,8 +230,7 @@ class BoardManager:
             return
         
         # Create all the tiles and field objects
-        self.update_connected_tiles()
-        return self.ui_tiles
+        return self.update_connected_tiles()
 
     # def get_stream(self, dst_node, field_index):
     #     return self.tiles[dst_node].read_stream(field_index)
