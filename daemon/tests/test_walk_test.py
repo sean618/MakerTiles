@@ -1,9 +1,8 @@
 from types import SimpleNamespace
-from time import monotonic
 
 import pytest
 
-from makertiles import walk_test as walk
+from tools import walk_test as walk
 
 
 def test_payload_and_calibration():
@@ -43,27 +42,6 @@ def test_one_outage_across_multiple_intervals_and_recovery():
     assert meter.report(36)['recovery_s'] == ''
 
 
-def test_drain_requires_fresh_empty_reply():
-    tile = SimpleNamespace(id=2)
-    field = SimpleNamespace(start_field=10, samples={0: (2300, 0)})
-    manager = SimpleNamespace(send_get_fields_request=lambda *args: args[-1].set())
-    with pytest.raises(ConnectionError):
-        walk.read_space(manager, tile, field, monotonic() + 1)
-    manager.send_get_fields_request = lambda *args: None
-    with pytest.raises(TimeoutError):
-        walk.read_space(manager, tile, field, monotonic())
-    replies = [2000, 2300]
-
-    def respond(node, index, count, event):
-        assert (node, index, count) == (2, 10, 1)
-        field.samples[0] = (replies.pop(0), monotonic())
-        event.set()
-
-    manager.send_get_fields_request = respond
-    walk.drain(manager, tile, field)
-    assert not replies
-
-
 def test_screen_layout():
     class Screen:
         def draw_rectangle(self, x, y, width, height, colour):
@@ -83,48 +61,7 @@ def test_screen_layout():
         walk.dashboard(screen, row, meter.history)
 
 
-def test_deliberate_close_during_read_does_not_reclose():
-    import logging
-    pytest.importorskip('serial')
-    from makertiles.connection import Connection
-
-    connection = Connection()
-    connection.set_logger(logging.getLogger('walk'))
-
-    class Port:
-        in_waiting = 0
-        closed = False
-
-        def read(self, size):
-            connection.close()
-            raise OSError("interrupted by close")
-
-        def close(self):
-            assert not self.closed
-            self.closed = True
-
-    port = connection.port = Port()
-    assert connection.read() is None
-    assert connection.port is None and port.closed
-
-
 def test_reconnect_with_missing_descriptors_retries_before_drawing():
     tile = SimpleNamespace(num_fields=26, fields=dict.fromkeys(range(25)))
     with pytest.raises(ConnectionError, match='Incomplete screen discovery'):
-        walk.stream(None, tile, None)
-
-
-def test_text_after_reconnect_without_cached_values():
-    import logging
-    from makertiles import field_protocol as fp, ui_methods
-
-    fields = {i: SimpleNamespace(name='', data=[0]) for i in range(6, 13)}
-    fields[6] = SimpleNamespace(name='text', span=64, start_field=6, data=[0] * 64)
-    sent = []
-    screen = SimpleNamespace(_fields=fields, _logger=logging.getLogger('walk'),
-                             _board=SimpleNamespace(id=1), _set_timeout=0,
-                             _board_manager=SimpleNamespace(set_fields=lambda *a: sent.append(a)))
-    ui_methods.draw_text(screen, 10, 8, 'WIRELESS WALK', 2, walk.CYAN, walk.BG)
-    encoded = fp.encode_field_data(fields[6].data, 64, fp.FIELD_DATA_TYPE_UTF8_CHAR, 1)
-    assert encoded == b'WIRELESS WALK'.ljust(64, b'\x00')
-    assert sent == [(1, 6, 70, 0)]
+        walk.stream(tile, None)

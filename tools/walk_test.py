@@ -8,15 +8,14 @@ import multiprocessing as mp
 import signal
 from pathlib import Path
 from statistics import median
-import threading
 from time import monotonic, sleep
 
-from .board_manager import BoardManager
+from makertiles.board_manager import BoardManager
+
+TIMEOUT = 2.0
 
 WIDTH, HEIGHT = 80, 16
 FRAME_BITS = WIDTH * HEIGHT * 16
-QUEUE_EMPTY = 2300  # bytes on the 320x240 screen
-TIMEOUT = 2.0
 BG, TRACK, WHITE, CYAN = 0x0843, 0x1927, 0xFFFF, 0x4EFC
 GREEN, AMBER, RED = 0x36D2, 0xFE46, 0xFAAA
 
@@ -30,28 +29,6 @@ def pixels(frame):
     trail = (WHITE, WHITE, CYAN, CYAN, 0x2535, 0x1B51, 0x122B)
     return [(trail[d] if d < len(trail) else TRACK)
             for d in ((frame * 3 - x) % WIDTH for x in range(WIDTH))]
-
-
-def read_space(manager, tile, field, deadline):
-    # UI reads can return a cached value on timeout. Require both completion
-    # of this request and a sample decoded after it started.
-    done = threading.Event()
-    start = monotonic()
-    manager.send_get_fields_request(tile.id, field.start_field, 1, done)
-    if not done.wait(max(0, deadline - monotonic())):
-        raise TimeoutError("screen read timed out")
-    value, when = field.samples.get(0, (None, -1))
-    if when < start:
-        raise ConnectionError("missing fresh queue sample")
-    return value, (monotonic() - start) * 1000
-
-
-def drain(manager, tile, field):
-    deadline = monotonic() + TIMEOUT
-    while read_space(manager, tile, field, deadline)[0] != QUEUE_EMPTY:
-        if monotonic() >= deadline:
-            raise TimeoutError("screen queue did not drain")
-        sleep(.002)
 
 
 def initialise(tile):
@@ -99,18 +76,19 @@ def dashboard(s, row, history):
     s.draw_rectangle(10 + history[-1][0] * 10, 233, 8, 2, WHITE)
 
 
-def stream(manager, tile, pipe):
+def stream(tile, pipe):
     # Discovery can time out partway through a weak-link reconnect. Never
     # draw with incomplete or out-of-order field descriptions.
     if list(tile.fields) != list(range(tile.num_fields)):
         raise ConnectionError('Incomplete screen discovery, requesting fresh descriptors')
     fields = {f.name: f for f in tile.fields.values()}
-    field = fields['cmd_space_remaining']
+    if 'cmd_space_remaining' not in fields:
+        raise ConnectionError('Missing screen queue field')
     if fields['pixel_data_stream'].span != WIDTH or fields['text'].span != 64:
         raise ValueError("expected 80-pixel stream and 64-character text fields")
     s = tile.ui_board
     initialise(tile)
-    drain(manager, tile, field)
+    s.wait_for_commands(TIMEOUT)
     pipe.send(('ready', tile.unique_id))
     frame = 0
     probe_at = 0
@@ -125,11 +103,13 @@ def stream(manager, tile, pipe):
         for _ in range(HEIGHT):
             s.pixel_data_stream[:WIDTH] = row
         s.stop_pixel_streaming = True
-        drain(manager, tile, field)
+        s.wait_for_commands(TIMEOUT)
         frame += 1
         pipe.send(('frame', monotonic()))
         if monotonic() >= probe_at:
-            _, latency = read_space(manager, tile, field, monotonic() + TIMEOUT)
+            start = monotonic()
+            s.read_fresh('cmd_space_remaining', TIMEOUT)
+            latency = (monotonic() - start) * 1000
             pipe.send(('probe', latency))
             probe_at = monotonic() + .15
 
@@ -138,7 +118,7 @@ def worker(pipe, port, uid):
     # Scope the daemon's background threads and outstanding request IDs to
     # one connection. A blocked discovery or exhausted credits cannot stop CSV.
     try:
-        from .connection import Connection
+        from makertiles.connection import Connection
     except ImportError as exc:
         pipe.send(('fatal', f'Cannot load the serial driver ({exc}). Install pyserial.'))
         return
@@ -160,7 +140,7 @@ def worker(pipe, port, uid):
                            ', '.join(hex(t.unique_id) for t in screens)))
                 return
             if screens:
-                stream(manager, screens[0], pipe)
+                stream(screens[0], pipe)
                 return
             online = tuple(f'{t.name} {t.unique_id:#x}' for t in manager.tiles.values() if t.online)
             pipe.send(('waiting', online))
