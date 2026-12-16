@@ -2,9 +2,7 @@
 
 Import this directory as the existing **Temperature** project in STM32CubeIDE.
 The launch profile selects ST-LINK 0669. Confirm the probe is wired to the
-Temp tile before programming. For a command-line build with Arm GCC on PATH,
-run `make -C firmware/Boards/Temperature` from the repository root. Flash
-`build/Temperature.bin` at `0x08000000`.
+Temp tile before programming.
 
 The STM32G030F6 uses I2C1 on PB8 (SCL) and PB9 (SDA). The default driver
 checks the [HDC1080](https://www.ti.com/lit/ds/symlink/hdc1080.pdf) at

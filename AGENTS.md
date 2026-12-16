@@ -23,7 +23,8 @@ Sean wants changes designed around the existing system. Optimise for clear respo
 
 Use `firmware/Boards/Temperature` as a simple reference, `firmware/Boards/IMU` for a device with several pins, and `firmware/Boards/USB` for the master. Compare with the closest current board if these examples change.
 
-- Keep the board usable in STM32CubeIDE. Preserve the board's own CubeMX configuration, startup, linker settings and generated HAL setup. Keep hand edits in generated files inside the user-code regions. A command-line build should exercise the same target configuration.
+- Use STM32CubeIDE managed builds for all boards, including headless command-line builds. Only add a board-specific Makefile if the managed build cannot meet a concrete requirement.
+- Preserve the board's own CubeMX configuration, startup, linker settings and generated HAL setup. Keep hand edits in generated files inside the user-code regions.
 - Keep `Core/Src/board.cpp` focused on composition. Follow the existing `extern "C"` hooks `boardInit()` and `boardLoop()`. Pass handles and pin assignments into modules here. Declare the board identity and register module and diagnostic tables alongside the board wiring. Keep module enables and board-specific buffer sizes in `Core/Inc/project.h`.
 - Define each device’s FieldProtocol entries and tables in its implementation file in `firmware/Libraries/`, beside the state they expose. For example, Battery fields belong in `battery.cpp`. Follow `imu.cpp`, `screen.cpp` and `temperatureSensor.cpp`. Declare the exported tables and init/loop interface in the matching header. The board’s `board.cpp` registers table pointers in wire order. Preserve existing field indices, including diagnostics.
 - Do not create a separate fields header for a test. Compile the production module into the host test as Wireless and Battery do. Keep peripheral dependencies isolated so the same field definitions and permissions run on both targets.

@@ -85,6 +85,7 @@
 								</inputType>
 							</tool>
 							<tool id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.1696702249" name="MCU G++ Linker" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker">
+								<option id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.script.1696702249" name="Linker Script (-T)" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.script" value="${workspace_loc:/${ProjName}/STM32G030F6PX_FLASH.ld}" valueType="string"/>
 								<option id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.otherflags" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.otherflags" value="-Os -flto" valueType="string"/>
 							</tool>
 							<tool id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.archiver.180327329" name="MCU GCC Archiver" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.archiver"/>
@@ -98,7 +99,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry excluding="Core/Libraries/External|Core/stm32/stm32Node.cpp|Core/stm32/stm32F1SpiMaster.cpp|Core/Libraries/battery.cpp|Core/Libraries/button.cpp|Core/Libraries/dcmotors.cpp|Core/Libraries/distanceSensor.cpp|Core/Libraries/fonts.c|Core/Libraries/imu.cpp|Core/Libraries/joystick.cpp|Core/Libraries/ledStrip.cpp|Core/Libraries/lightSensor.cpp|Core/Libraries/microphone.cpp|Core/Libraries/rotaryEncoder.cpp|Core/Libraries/screen.cpp|Core/Libraries/servos.cpp|Core/Libraries/speaker.cpp|Core/Libraries/temperatureSensor.cpp|Core/Libraries/tft.c|Core/Libraries/useful.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
+						<entry excluding="Libraries/External|stm32/stm32Node.cpp|stm32/stm32F1SpiMaster.cpp|Libraries/battery.cpp|Libraries/button.cpp|Libraries/dcmotors.cpp|Libraries/distanceSensor.cpp|Libraries/fonts.c|Libraries/imu.cpp|Libraries/joystick.cpp|Libraries/ledStrip.cpp|Libraries/lightSensor.cpp|Libraries/microphone.cpp|Libraries/rotaryEncoder.cpp|Libraries/screen.cpp|Libraries/servos.cpp|Libraries/speaker.cpp|Libraries/temperatureSensor.cpp|Libraries/tft.c|Libraries/useful.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Drivers"/>
 					</sourceEntries>
 				</configuration>
@@ -180,6 +181,7 @@
 								</inputType>
 							</tool>
 							<tool id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.1716932119" name="MCU G++ Linker" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker">
+								<option id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.script.1716932119" name="Linker Script (-T)" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.script" value="${workspace_loc:/${ProjName}/STM32G030F6PX_FLASH.ld}" valueType="string"/>
 								<option id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.otherflags" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.cpp.linker.option.otherflags" value="-Os -flto" valueType="string"/>
 							</tool>
 							<tool id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.archiver.1778287263" name="MCU GCC Archiver" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.archiver"/>
@@ -193,7 +195,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry excluding="Core/Libraries/External|Core/stm32/stm32Node.cpp|Core/stm32/stm32F1SpiMaster.cpp|Core/Libraries/battery.cpp|Core/Libraries/button.cpp|Core/Libraries/dcmotors.cpp|Core/Libraries/distanceSensor.cpp|Core/Libraries/fonts.c|Core/Libraries/imu.cpp|Core/Libraries/joystick.cpp|Core/Libraries/ledStrip.cpp|Core/Libraries/lightSensor.cpp|Core/Libraries/microphone.cpp|Core/Libraries/rotaryEncoder.cpp|Core/Libraries/screen.cpp|Core/Libraries/servos.cpp|Core/Libraries/speaker.cpp|Core/Libraries/temperatureSensor.cpp|Core/Libraries/tft.c|Core/Libraries/useful.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
+						<entry excluding="Libraries/External|stm32/stm32Node.cpp|stm32/stm32F1SpiMaster.cpp|Libraries/battery.cpp|Libraries/button.cpp|Libraries/dcmotors.cpp|Libraries/distanceSensor.cpp|Libraries/fonts.c|Libraries/imu.cpp|Libraries/joystick.cpp|Libraries/ledStrip.cpp|Libraries/lightSensor.cpp|Libraries/microphone.cpp|Libraries/rotaryEncoder.cpp|Libraries/screen.cpp|Libraries/servos.cpp|Libraries/speaker.cpp|Libraries/temperatureSensor.cpp|Libraries/tft.c|Libraries/useful.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Drivers"/>
 					</sourceEntries>
 				</configuration>

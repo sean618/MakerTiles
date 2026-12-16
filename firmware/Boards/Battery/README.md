@@ -1,6 +1,6 @@
 # Battery v0.6, v0.7 and v0.10
 
-Build with `make -C firmware/Boards/Battery` from the repository root.
+Import this directory as the existing **Battery** project in STM32CubeIDE.
 The G030F6 uses 30 KiB for firmware and the final 2 KiB at 0x08007800
 for settings. Start with an erased settings page if the previous image
 occupied it. Mass erase clears the automatic policy.
@@ -91,5 +91,4 @@ also recovers from button-only sleep if there is no working switch.
    operation after confirming the physical interrupt path.
 3. Disconnect the controller and test repeated automatic cycles. Check
    current at the cell, LSI timer drift, stack high-water and clock recovery.
-   The command-line image reserves 512 bytes for heap and 1,024 for stack.
-   Static RAM including alignment uses 4,176 of 8,192 bytes.
+   The linker script reserves 512 bytes for heap and 1,024 for stack.

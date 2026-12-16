@@ -1,17 +1,7 @@
 # Wireless v0.5
 
-Build both images from the repository root with GNU Arm Embedded on PATH.
-Wireless has its own STM32CubeIDE project, Wireless.ioc, HAL, startup and
-linker script for the STM32G030F6 (32 KiB flash, 8 KiB SRAM). Import the
-existing project or use the command line below. Both use size optimisation
-and link-time optimisation. No Cube regeneration is needed.
-
-```sh
-make -C firmware/Boards/Wireless
-make -C firmware/Boards/USB
-```
-
-Each build directory contains the ELF, binary and map. Use the USB image
+Import the existing **Wireless** and **USB** projects in STM32CubeIDE.
+Wireless targets the STM32G030F6 (32 KiB flash, 8 KiB SRAM). Use the USB image
 on the wired master and the same Wireless image on every wireless board.
 Ordinary tiles use their existing firmware. The USB master recognises the
 controller from the unused assignment byte in its Microbus join request.
