@@ -144,7 +144,20 @@ static inline void setMisoPinMode(bool highImpedance) {
     #endif
 }
 
-#ifdef ENABLE_BATTERY_MODULE
+static void resetNodeSpi() {
+    if (spiNode.spiIndex == 1) {
+        __HAL_RCC_SPI1_FORCE_RESET();
+        __HAL_RCC_SPI1_RELEASE_RESET();
+    }
+#if defined(SPI2)
+    else {
+        myAssert(spiNode.spiIndex == 2, "");
+        __HAL_RCC_SPI2_FORCE_RESET();
+        __HAL_RCC_SPI2_RELEASE_RESET();
+    }
+#endif
+}
+
 bool protocolPendingTx() {
     return node.txBuffered() != 0;
 }
@@ -154,10 +167,9 @@ void protocolSuspend() {
     spiNode.spiStarted = false;
     HAL_TIM_Base_Stop_IT(spiNode.htim);
     setMisoPinMode(true);
-    // SPI1 is a slave. A master disappearing mid-frame can leave BSY
+    // A master disappearing mid-frame can leave BSY
     // asserted indefinitely. Reset it before aborting the two DMA channels.
-    __HAL_RCC_SPI1_FORCE_RESET();
-    __HAL_RCC_SPI1_RELEASE_RESET();
+    resetNodeSpi();
     for (auto* dma : {spiNode.hspi->hdmarx, spiNode.hspi->hdmatx}) {
         if (dma->State == HAL_DMA_STATE_BUSY && HAL_DMA_Abort(dma) != HAL_OK)
             NVIC_SystemReset();
@@ -179,8 +191,6 @@ void protocolResume() {
         NVIC_SystemReset();
     spiNode.spiStarted = true;
 }
-
-#endif
 
 void protocol_GPIO_EXTI_Rising_Callback() {
     if (spiNode.spiStarted == false) {
@@ -209,17 +219,7 @@ void protocol_GPIO_EXTI_Rising_Callback() {
         (void)res;
 
         // Reset the SPI state
-        if (spiNode.spiIndex == 1) {
-            __HAL_RCC_SPI1_FORCE_RESET();
-            __HAL_RCC_SPI1_RELEASE_RESET();
-        }
-#if defined(SPI2)
-        else {
-            myAssert(spiNode.spiIndex == 2, "");
-            __HAL_RCC_SPI2_FORCE_RESET();
-            __HAL_RCC_SPI2_RELEASE_RESET();
-        }
-#endif
+        resetNodeSpi();
         res = HAL_SPI_Init(spiNode.hspi);
         myAssert(res == HAL_OK, "SPI restart failed");
 
