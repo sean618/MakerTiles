@@ -4,3 +4,6 @@ build/*
 build/FieldProtocol/*
 !build/FieldProtocol/libmasterNodeSystem.dylib
 build/
+
+# KiCad local project preferences
+*.kicad_prl
