@@ -6,23 +6,47 @@
 enum { GPIO_MODE_INPUT, GPIO_MODE_OUTPUT_OD, GPIO_MODE_AF_PP, GPIO_MODE_ANALOG,
        GPIO_MODE_IT_FALLING, GPIO_SPEED_FREQ_LOW, GPIO_AF0_SPI1, GPIO_NOPULL, GPIO_PULLUP };
 struct GPIO_InitTypeDef { unsigned Pin, Mode, Pull, Speed, Alternate; };
-inline void HAL_GPIO_Init(GPIO_TypeDef*, GPIO_InitTypeDef*) {}
-inline void HAL_GPIO_DeInit(GPIO_TypeDef*, uint16_t) {}
 inline void __HAL_RCC_GPIOC_CLK_ENABLE() {}
-struct Interrupts { unsigned IMR1 = GPIO_PIN_1; };
+struct Interrupts {
+    unsigned IMR1 = GPIO_PIN_1;
+    GPIO_TypeDef* fallingPort = nullptr;
+    unsigned fallingMask = 0, fallingPending = 0;
+    bool sharedPending = false;
+};
 inline Interrupts interrupts;
 inline auto EXTI = &interrupts;
-inline bool fallingEdge;
+inline void HAL_GPIO_Init(GPIO_TypeDef* port, GPIO_InitTypeDef* pin) {
+    if (pin->Mode != GPIO_MODE_IT_FALLING) return;
+    EXTI->fallingPort = port;
+    EXTI->fallingMask = pin->Pin;
+    EXTI->IMR1 |= pin->Pin;
+}
+inline void HAL_GPIO_DeInit(GPIO_TypeDef* port, uint16_t pin) {
+    if (port != EXTI->fallingPort) return;
+    EXTI->fallingMask &= ~pin;
+    EXTI->IMR1 &= ~pin;
+}
+inline void pulseLow(GPIO_TypeDef* port, uint16_t pin) {
+    assert(HAL_GPIO_ReadPin(port, pin) == GPIO_PIN_SET);
+    HAL_GPIO_WritePin(port, pin, GPIO_PIN_RESET);
+    if (port == EXTI->fallingPort && (EXTI->fallingMask & pin)) {
+        EXTI->fallingPending |= pin;
+        if (EXTI->IMR1 & pin) EXTI->sharedPending = true;
+    }
+    HAL_GPIO_WritePin(port, pin, GPIO_PIN_SET);
+}
 #define CLEAR_BIT(reg, bits) ((reg) &= ~(bits))
 #define SET_BIT(reg, bits) ((reg) |= (bits))
-inline bool __HAL_GPIO_EXTI_GET_FALLING_IT(unsigned) { return fallingEdge; }
-inline void __HAL_GPIO_EXTI_CLEAR_FALLING_IT(unsigned) { fallingEdge = false; }
+inline bool __HAL_GPIO_EXTI_GET_FALLING_IT(unsigned pin) { return EXTI->fallingPending & pin; }
+inline void __HAL_GPIO_EXTI_CLEAR_FALLING_IT(unsigned pin) { EXTI->fallingPending &= ~pin; }
 inline void __HAL_GPIO_EXTI_CLEAR_RISING_IT(unsigned) {}
 enum { EXTI0_1_IRQn, RTC_TAMP_IRQn };
 inline bool enabled[2];
 inline void HAL_NVIC_EnableIRQ(int irq) { enabled[irq] = true; }
 inline void HAL_NVIC_DisableIRQ(int irq) { enabled[irq] = false; }
-inline void HAL_NVIC_ClearPendingIRQ(int) {}
+inline void HAL_NVIC_ClearPendingIRQ(int irq) {
+    if (irq == EXTI0_1_IRQn) EXTI->sharedPending = false;
+}
 inline void NVIC_SystemReset() { std::abort(); }
 inline bool tickStopped;
 inline void HAL_SuspendTick() { tickStopped = true; }

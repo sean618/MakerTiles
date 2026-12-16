@@ -108,6 +108,11 @@ static void configureIdlePins(bool asleep) {
 static Power::Reason waitForWake(const Hardware& hw, bool timed) {
     HAL_NVIC_DisableIRQ(EXTI0_1_IRQn);
     CLEAR_BIT(EXTI->IMR1, GPIO_PIN_1);
+    // A packet start just before masking can leave the shared IRQ pending.
+    // With PRIMASK set across WFI no ISR will consume it, so drain it
+    // before arming PA0 or every Stop attempt can return immediately.
+    __HAL_GPIO_EXTI_CLEAR_RISING_IT(GPIO_PIN_1);
+    HAL_NVIC_ClearPendingIRQ(EXTI0_1_IRQn);
     __HAL_GPIO_EXTI_CLEAR_FALLING_IT(hw.wakePin);
     configureWake(hw, GPIO_MODE_IT_FALLING);
     configureIdlePins(true);

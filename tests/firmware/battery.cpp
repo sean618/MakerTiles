@@ -50,11 +50,14 @@ void HAL_PWR_EnterSTOPMode(int, int) {
     assert(suspended && tickStopped && !hadc1.powered);
     assert(!HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_3));
     assert(!HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_15));
-    assert(enabled[EXTI0_1_IRQn] && !(EXTI->IMR1 & GPIO_PIN_1));
+    assert(enabled[EXTI0_1_IRQn] && EXTI->IMR1 == GPIO_PIN_0);
+    assert(!EXTI->sharedPending);
+    assert(enabled[RTC_TAMP_IRQn] == (hrtc.seconds != 0));
     ++stops;
     if (press) {
-        assert(!enabled[RTC_TAMP_IRQn] && !hrtc.seconds);
-        fallingEdge = true;
+        // Released before the CPU samples PA0. Only EXTI can catch this.
+        pulseLow(GPIOA, GPIO_PIN_0);
+        assert(EXTI->sharedPending);
     } else {
         assert(enabled[RTC_TAMP_IRQn] && hrtc.seconds == 54);
         hrtc.expired = true;
@@ -190,4 +193,28 @@ int main() {
     advanceTime(1);
     assert(readField<uint32_t>("default_sleep_seconds") == 54);
     assert(!unlocked && readField<uint32_t>("assert_count") == 3);
+
+    hrtc.fail = false;
+    hadc1.missWakeSample = false;
+    writeField("sleep_seconds", 60u);
+    advanceTime(0);
+    EXTI->sharedPending = true; // Packet start just before the bus is masked.
+    advanceTime(250);
+    assert(stops == 5 && clocks == 5 && !hrtc.seconds && !enabled[RTC_TAMP_IRQn]);
+    assert(readField<uint32_t>("wake_reason") == battery::Power::Button);
+    assert(!readField<uint32_t>("sleep_seconds"));
+    assert(enabled[EXTI0_1_IRQn] && EXTI->IMR1 == GPIO_PIN_1);
+    assert(!EXTI->sharedPending && !EXTI->fallingPending && !EXTI->fallingMask);
+    assert(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_3));
+
+    // A switch already held at shutdown produces no new falling edge.
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_0, GPIO_PIN_RESET);
+    writeField("sleep_until_button", true);
+    advanceTime(0);
+    advanceTime(250);
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_0, GPIO_PIN_SET);
+    assert(stops == 5 && clocks == 5 && resumes == 7);
+    assert(readField<uint32_t>("wake_reason") == battery::Power::Button);
+    assert(readField<uint32_t>("wake_count") == 6);
+    assert(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_3));
 }
