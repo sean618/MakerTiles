@@ -4,6 +4,7 @@ Copyright © 2024 - 2025 Sean Bremner. All rights reserved.>>
 
 # from pprint import pprint
 # import board_methods
+import threading
 import time
 import types
 
@@ -155,6 +156,22 @@ class UIBoard:
             state = "sleeping" if self._board.sleeping else "disconnected"
             raise ConnectionError(f"{self._board.full_name} is {state}")
 
+    def read_fresh(self, name, timeout=2.0):
+        """Request a scalar and reject cached data on timeout or disconnect."""
+        self._require_online()
+        field = object.__getattribute__(self, name).field
+        if field.span != 1:
+            raise ValueError(f"{name} is not a scalar")
+        done = threading.Event()
+        start = time.monotonic()
+        self._board_manager.send_get_fields_request(self._board.id, field.start_field, 1, done)
+        if not done.wait(max(0, start + timeout - time.monotonic())):
+            raise TimeoutError(f"{name} timed out")
+        value, when = field.samples.get(0, (None, -1))
+        if when < start:
+            raise ConnectionError(f"No fresh {name} sample")
+        return value
+
     def cached(self, name, index=0):
         """Return the last confirmed (value, age in seconds), or None."""
         field = object.__getattribute__(self, name).field
@@ -176,7 +193,7 @@ class UIBoard:
                 return field
         elif name in ("online", "sleeping"):
             return getattr(self._board, name)
-        elif name == "cached":
+        elif name in ("cached", "read_fresh"):
             return super().__getattribute__(name)
         elif name in self._method_names:
             return super().__getattribute__(name)

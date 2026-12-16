@@ -1,3 +1,4 @@
+import time
 import types
 
 # Screen board helper methods, attached to a UIBoard by add_screen_methods.
@@ -10,7 +11,6 @@ def draw_image(self, x, y, width, height, image_path):
     if image_width != width or image_height != height:
         img = img.resize((width, height))
 
-    import time
     start = time.time()
 
     self.pixel_window_x = x
@@ -84,10 +84,22 @@ def draw_text(self, x, y, text, size, colour, background_colour):
     self._logger.info("Draw text finished")
 
 
+def wait_for_commands(self, timeout=2.0):
+    """Wait for a fresh empty-queue reply. This does not measure LCD scanout."""
+    capacity = 2300  # DATA_BUFFER_BYTES in firmware/Libraries/screen.cpp
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if self.read_fresh("cmd_space_remaining", deadline - time.monotonic()) == capacity:
+            return
+        time.sleep(.002)
+    raise TimeoutError("Screen command queue did not drain")
+
+
 def add_screen_methods(screen):
     # These fields are exposed as convenience methods on the screen board
     # instead of raw field assignments.
     screen.draw_rectangle = types.MethodType(draw_rectangle, screen)
     screen.draw_text = types.MethodType(draw_text, screen)
+    screen.wait_for_commands = types.MethodType(wait_for_commands, screen)
     screen.draw_image = types.MethodType(draw_image, screen)
 
