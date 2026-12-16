@@ -63,10 +63,13 @@ daemon/          Python daemon (the PC side). Opens the USB serial port, runs
                    board discovery, and drives tiles over the Field Protocol.
                    src/makertiles/ is the package; tests/ holds its test suites.
 
+tests/firmware/  Board firmware on the host with simulated peripherals.
 tests/system/    Full C stack (node + master) over the real MicroBus, in-process.
 
-tools/           Helper scripts (e.g. logparser.py).
+tools/           Standalone Python tools for logging and hardware checks.
 ```
+
+See the [firmware test guide](tests/firmware/README.md) and [tools guide](tools/README.md).
 
 ## The PC daemon
 
@@ -90,52 +93,6 @@ without any hardware attached. That same library is what catches drift between
 the C and Python sides of the wire contract.
 
 Optional extras: `Pillow` (`images`) for the screen image-drawing helpers.
-
-### Wireless screen walk test
-
-Leave USB and the controller at the computer. Power the agent and its
-320 × 240 screen from the Battery tile with automatic sleep disabled.
-Close any other program using the USB tile. From this repository root
-with Python 3.9+ and pyserial installed, run
-
-```sh
-PYTHONPATH=daemon/src python3 -m makertiles.walk_test
-```
-
-Use `--port DEVICE` to select a USB tile or `--uid 0x48001c58315008` to
-select a particular screen. The test takes over the screen, sets scaling
-to 1 and uses its 80-pixel stream and 2,300-byte command queue. Check the
-screen is on the agent before starting. A directly wired screen would
-measure the wired path instead.
-
-1. Stay close until CAL changes to a percentage. The reference is the
-   median of five full sampling intervals. Green means at least 80% of
-   that frame rate, amber 50–79%, red below 50%. This measures application
-   performance, not signal strength.
-2. Walk the route, pausing for 20–30 seconds at each location. Note the
-   time for comparison with the log. Try turning your body between the
-   tiles, then return to the start.
-3. Watch the moving stripe. A frozen stripe means updates stopped, so the
-   figures on screen may be stale. The graph sweeps across 30 one-second
-   samples with a white marker at the newest value. The computer keeps
-   logging and retries the same screen UID after a timeout.
-4. Stop with Ctrl+C or use `--duration 180` for a timed run including
-   discovery. Each run creates `walk-YYYYMMDD-HHMMSS.csv` in the current
-   directory. Use `--csv PATH` to choose a new file.
-
-Each frame carries 80 × 16 RGB565 pixels. FPS counts updates confirmed
-by a fresh empty-queue read. It does not measure LCD scanout. The kbps
-figure counts only those pixels, with time for dashboard updates and
-readbacks included. RTT, P95 and MAX use separate GET requests after
-the queue drains. Each CSV row covers about a second and includes the
-probe count. Missing latency samples are blank.
-
-STALL counts gaps of at least 100 ms between confirmed frames. The CSV
-also counts the subset reaching 500 ms as `severe`. LOST counts gaps
-reaching two seconds, including host or USB interruptions. Each gap
-counts once per threshold. On recovery, `recovery_s` gives the full gap
-between successful frames, including rediscovery. All counts persist
-across reconnects.
 
 ## Building and testing
 
@@ -166,7 +123,9 @@ ctest --test-dir build --rerun-failed --output-on-failure
 | `system_integration` | Node and master protocol stacks over simulated links with up to 49 nodes. |
 | `system_recovery` | Packet loss, CRC errors, duplicate write detection and reconnects with one and four scheduled slots. |
 | `system_outages` | Nine boards disconnect and rejoin in groups while the remaining boards exchange data. |
-| `python_unit` | Wire formats, numeric limits, raw bytes and native reply handling. |
+| `system_wireless` | Wireless routing, idle traffic and recovery. |
+| `firmware_battery`, `firmware_temperature` | Board firmware with simulated peripherals. |
+| `python_unit` | Python daemon, wire formats and tools. |
 | `python_integration` | The Python daemon driving the native protocol through the shared library. |
 
 To reproduce a system test failure, use the seed printed by the failing test
