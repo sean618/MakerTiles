@@ -1,109 +1,137 @@
-#include "project.h"
-#ifdef ENABLE_BATTERY_MODULE
-
-#include <stdio.h>
-#include <math.h>
-#include <string.h>
 #include "battery.h"
 
-// HW setup:
-// Configure Pull-up on stby and charge
+#if defined(ENABLE_BATTERY_MODULE) || defined(BATTERY_FIELDS_ONLY)
+#include "batteryGauge.h"
 
-typedef struct {
-    GPIO_TypeDef * standbyGpio;
-    uint16_t standbyPin;
-    GPIO_TypeDef * chargingGpio;
-    uint16_t chargingPin;
-
-    const battery::Hardware* hardware;
-
-    bool standby;
-    bool charging;
-    uint32_t voltagemv;
-    uint32_t currentma;
-    uint32_t chargePercent;
-} sBatteryBoardDriver;
-
-sBatteryBoardDriver batteryDrv = {0};
-
-
-static battery::Power power;
-battery::PowerFields batteryPowerFields{power};
-const fp::FieldEntry batteryFields[] = {
-    {&batteryDrv.standby,       "charged",       1, fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable, NULL, NULL, NULL},
-    {&batteryDrv.charging,      "charging",      1, fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable, NULL, NULL, NULL},
-    {&batteryDrv.voltagemv,     "voltagemv",     1, fp::FieldDataType::Uint,      4,  fp::FieldFlags::Gettable, NULL, NULL, "mV"}, 
-    {&batteryDrv.currentma,     "currentma",     1, fp::FieldDataType::Uint,      4,  fp::FieldFlags::Gettable, NULL, NULL, "mA"}, 
-    {&batteryDrv.chargePercent, "level",         1, fp::FieldDataType::Uint,      4,  fp::FieldFlags::Gettable, NULL, NULL, "percent"},
-};
-const fp::FieldTable batteryFieldTable = {
-    .fields = (fp::FieldEntry*) batteryFields,
-    .numFields = sizeof(batteryFields)/sizeof(fp::FieldEntry)
-};
-
-void initialiseBattery(
-        GPIO_TypeDef * standbyGpio,
-        uint16_t standbyPin,
-        GPIO_TypeDef * chargingGpio,
-        uint16_t chargingPin,
-        const battery::Hardware& hardware) {
-    batteryDrv.standbyGpio = standbyGpio;
-    batteryDrv.standbyPin = standbyPin;
-    batteryDrv.chargingGpio = chargingGpio;
-    batteryDrv.chargingPin = chargingPin;
-    batteryDrv.hardware = &hardware;
-    battery::initPower(power, hardware);
-    HAL_ADCEx_Calibration_Start(hardware.adc);
+namespace battery {
+Power power;
 }
 
-uint32_t adcVal[2];
-uint32_t sbCount = 0;
-void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc) {
-    uint32_t currentma = (3300 * adcVal[0]) / (4096);
-    // Average it over the last 8 readings
-    uint32_t tmp = batteryDrv.currentma * 7 + currentma;
-    batteryDrv.currentma = tmp / 8;
+namespace {
+using battery::power;
+battery::Gauge gauge;
 
-    batteryDrv.voltagemv = (2 * 3300 * adcVal[1]) / (4096);
-    sbCount++;
+// Preserve all existing field indices, including sleep and diagnostics.
+using fp::FieldEntry;
+using fp::FieldDataType;
+using fp::FieldFlags;
+constexpr auto ro = FieldFlags::Gettable;
+constexpr auto rw = ro | FieldFlags::Settable;
+FieldEntry batteryFields[] = {
+    {&gauge.charged, "charged", 1, FieldDataType::Boolean, 1, ro},
+    {&gauge.charging, "charging", 1, FieldDataType::Boolean, 1, ro},
+    {&gauge.mv, "voltagemv", 1, FieldDataType::Uint, 4, ro, nullptr, nullptr, "mV"},
+    {&gauge.ma, "currentma", 1, FieldDataType::Uint, 4, ro, nullptr, nullptr, "mA"},
+    {&gauge.level, "level", 1, FieldDataType::Uint, 4, ro, nullptr, nullptr, "percent"},
+    {&power.requested, "sleep_seconds", 1, FieldDataType::Uint, 4, rw, nullptr, nullptr, "s"},
+    {&power.fallback, "default_sleep_seconds", 1, FieldDataType::Uint, 4, rw, nullptr, nullptr, "s"},
+    {&power.awakeSeconds, "awake_timeout_seconds", 1, FieldDataType::Uint, 4, rw, nullptr, nullptr, "s"},
+    {&power.wakes, "wake_count", 1, FieldDataType::Uint, 4, ro},
+    {&power.lastAwakeMs, "last_awake_ms", 1, FieldDataType::Uint, 4, ro, nullptr, nullptr, "ms"},
+    {&power.wakeReason, "wake_reason", 1, FieldDataType::Uint, 4, ro},
+    {&power.untilButton, "sleep_until_button", 1, FieldDataType::Boolean, 1, rw},
+};
+FieldEntry gaugeFields[] = {
+    {&gauge.present, "battery_present", 1, FieldDataType::Boolean, 1, ro},
+    {&gauge.wakeMv, "wake_mv", 1, FieldDataType::Uint, 4, ro, nullptr, nullptr, "mV"},
+    {&gauge.correctionMv, "sag_mv", 1, FieldDataType::Uint, 4, ro, nullptr, nullptr, "mV"},
+};
+}
+
+const fp::FieldTable batteryFieldTable{batteryFields, sizeof(batteryFields) / sizeof(batteryFields[0])};
+const fp::FieldTable batteryGaugeFields{gaugeFields, sizeof(gaugeFields) / sizeof(gaugeFields[0])};
+
+#endif
+
+#ifdef ENABLE_BATTERY_MODULE
+#include "microbus/src/util.hpp"
+
+namespace {
+struct Driver {
+    GPIO_TypeDef *standbyPort, *chargingPort;
+    uint16_t standbyPin, chargingPin;
+    const battery::Hardware* hw;
+    uint32_t nextSample;
+} driver{};
+
+uint32_t adcValues[2];
+volatile bool ready;
+bool pending;
+
+uint32_t cellMv() { return 6600 * adcValues[1] / 4096; }
+
+void observeCharger(uint32_t now) {
+    gauge.observePins(now,
+        HAL_GPIO_ReadPin(driver.chargingPort, driver.chargingPin) == GPIO_PIN_RESET,
+        HAL_GPIO_ReadPin(driver.standbyPort, driver.standbyPin) == GPIO_PIN_RESET);
+}
+
+} // namespace
+
+void initialiseBattery(GPIO_TypeDef* standby, uint16_t standbyPin,
+                       GPIO_TypeDef* charging, uint16_t chargingPin,
+                       const battery::Hardware& hardware) {
+    driver = {standby, charging, standbyPin, chargingPin, &hardware, 0};
+    gauge = {};
+    power = {};
+    ready = false;
+    pending = false;
+    battery::initPower(power, hardware);
+    myAssert(HAL_ADCEx_Calibration_Start(hardware.adc) == HAL_OK, "Battery calibration");
+    // Allow seven RC time constants for the v0.7 divider on cold start.
+    driver.nextSample = HAL_GetTick() + 350;
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* adc) {
+    if (adc == driver.hw->adc) ready = true;
+}
+
+// The boost supply and ADC are stable, but PA3 is still low and the bus
+// is suspended. A missing DMA completion must never prevent rail recovery.
+void battery::sampleBeforeLoad(const Hardware& hw) {
+    ready = false;
+    pending = false;
+    const auto start = HAL_GetTick();
+    if (HAL_ADC_Start_DMA(hw.adc, adcValues, 2) == HAL_OK) {
+        while (!ready && HAL_GetTick() - start < 5) HAL_Delay(1);
+    }
+    const bool valid = ready;
+    if (!valid) {
+        HAL_ADC_Stop_DMA(hw.adc);
+        softAssert(false, "Wake ADC");
+    }
+    gauge.wake(HAL_GetTick(), valid ? cellMv() : 0);
+    ready = false;
 }
 
 void loopBattery(uint32_t ticks) {
-    static uint32_t nextTicks = 0;
-    const auto& hw = *batteryDrv.hardware;
+    const auto& hw = *driver.hw;
     if (battery::servicePower(power, hw, ticks)) {
-        nextTicks = HAL_GetTick();
+        ready = false;
+        pending = false;
+        driver.nextSample = HAL_GetTick();
         return;
     }
-    batteryDrv.charging = (HAL_GPIO_ReadPin(batteryDrv.chargingGpio, batteryDrv.chargingPin) == GPIO_PIN_RESET);
-    batteryDrv.standby = (HAL_GPIO_ReadPin(batteryDrv.standbyGpio, batteryDrv.standbyPin) == GPIO_PIN_RESET);
-
-    if (int32_t(ticks - nextTicks) >= 0) {
-        nextTicks = ticks + 40;
-        myAssert(HAL_ADC_Start_DMA(hw.adc, adcVal, 2) == HAL_OK, "Battery ADC");
-
-        uint32_t charge[] = {
-            4200, 100,
-            4150, 95,
-            4100, 90,
-            4000, 80,
-            3900, 70,
-            3800, 50,
-            3700, 30,
-            3600, 20,
-            3500, 10,
-            3400, 5
-        };
-
-        batteryDrv.chargePercent = 0;
-        for (uint32_t i=0; i<sizeof(charge)/sizeof(charge[0]); i+=2) {
-            if (batteryDrv.voltagemv > charge[i]) {
-                batteryDrv.chargePercent = charge[i+1];
-                break;
-            }
+    observeCharger(ticks);
+    if (ready) {
+        ready = false;
+        pending = false;
+        // Compute outside the interrupt mask. Publish the snapshot together
+        // so a FieldProtocol request cannot see a partially updated reading.
+        auto next = gauge;
+        next.sample(ticks, cellMv(), 3300 * adcValues[0] / 4096);
+        microbus::detail::InterruptGuard guard;
+        gauge = next;
+    }
+    if (int32_t(ticks - driver.nextSample) >= 0) {
+        driver.nextSample = ticks + 40;
+        if (pending) {
+            HAL_ADC_Stop_DMA(hw.adc);
+            ready = false;
+            softAssert(false, "Battery ADC timeout");
         }
+        pending = HAL_ADC_Start_DMA(hw.adc, adcValues, 2) == HAL_OK;
+        myAssert(pending, "Battery ADC");
     }
 }
-
-
 #endif

@@ -2,7 +2,7 @@ TARGET := build/Battery
 HAL := Drivers/STM32G0xx_HAL_Driver
 C_SRCS := $(wildcard Core/Src/*.c $(HAL)/Src/*.c)
 CPP_SRCS := Core/Src/board.cpp Core/Libraries/myAssert.cpp Core/Libraries/battery.cpp \
-            Core/stm32/stm32Node.cpp Core/stm32/stm32Battery.cpp Core/microbus/microbus.cpp
+            Core/Libraries/batteryPower.cpp Core/stm32/stm32Node.cpp Core/microbus/microbus.cpp
 OBJECTS := $(addprefix build/,$(C_SRCS:.c=.o) $(CPP_SRCS:.cpp=.o)) build/startup.o
 ARCH := -mcpu=cortex-m0plus -mthumb -Os -flto --specs=nano.specs
 FLAGS := $(ARCH) -MMD -MP -ffunction-sections -fdata-sections -DSTM32G030xx -DUSE_HAL_DRIVER \

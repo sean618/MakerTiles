@@ -1,14 +1,37 @@
+#pragma once
+#ifndef BATTERY_FIELDS_ONLY
 #include "project.h"
+#endif
 
-#ifdef ENABLE_BATTERY_MODULE
-
+#if defined(ENABLE_BATTERY_MODULE) || defined(BATTERY_FIELDS_ONLY)
 #include "FieldProtocol/fpCommon.hpp"
-#include "stm32/stm32Battery.h"
-#include "batteryPowerFields.hpp"
-
-extern battery::PowerFields batteryPowerFields;
+#include "batteryPower.h"
 
 extern const fp::FieldTable batteryFieldTable;
+extern const fp::FieldTable batteryGaugeFields;
+#endif
+
+#ifdef BATTERY_FIELDS_ONLY
+namespace battery { extern Power power; }
+#endif
+
+#ifdef ENABLE_BATTERY_MODULE
+namespace battery {
+struct Hardware {
+    RTC_HandleTypeDef* rtc;
+    ADC_HandleTypeDef* adc;
+    GPIO_TypeDef* enablePort;
+    uint16_t enablePin;
+    GPIO_TypeDef* wakePort;
+    uint16_t wakePin;
+    GPIO_TypeDef* boostPort;
+    uint16_t boostPin;
+    void (*restoreClock)();
+};
+void sampleBeforeLoad(const Hardware& hw);
+void initPower(Power& power, const Hardware& hw);
+bool servicePower(Power& power, const Hardware& hw, uint32_t now);
+}
 
 void initialiseBattery(
         GPIO_TypeDef * standbyGpio,

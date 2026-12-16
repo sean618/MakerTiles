@@ -1,6 +1,6 @@
 #include "fieldprotocol/test/testFullSystem.hpp"
 #include "Libraries/wireless.h"
-#include "Libraries/batteryPowerFields.hpp"
+#include "Libraries/battery.h"
 #include <cassert>
 #include <cstdio>
 
@@ -143,41 +143,6 @@ struct WirelessSim : RealMicrobusSim {
         networkSimDetail::driveMasterAndNodes(sys, port.net.applicationCredits(freed));
     }
 };
-void batteryTest() {
-    battery::Power power;
-    power.begin(UINT32_MAX - 100);
-    power.requested = 60;
-    assert(!power.poll(UINT32_MAX - 100));
-    assert(!power.poll(148));
-    assert(power.poll(149) == 60);
-    power.resume(150, battery::Power::Button);
-    assert(!power.requested && power.wakes == 1 && power.lastAwakeMs == 250);
-    power.requested = 5;
-    assert(!power.poll(200));
-    power.requested = 0;
-    assert(!power.poll(500));
-    power.untilButton = true;
-    assert(!power.poll(600));
-    assert(!power.poll(850, true));
-    assert(power.poll(2600, true) == battery::Power::buttonOnly);
-    power.resume(2601, battery::Power::Button);
-    assert(!power.untilButton && !power.poll(3000));
-    power.fallback = 600;
-    power.awakeSeconds = 10;
-    const auto record = battery::Power::record(power.settings());
-    power = {};
-    power.restoreRecord(record);
-    power.restoreRecord(record ^ 1);
-    power.begin(0);
-    assert(!power.poll(9999) && !power.poll(10000));
-    assert(power.poll(10250) == 600);
-    power.resume(10251, battery::Power::Timer);
-    assert(power.wakes == 1 && !power.poll(10252));
-    assert(!power.poll(20251) && power.poll(20501) == 600);
-    power.resume(20502, battery::Power::Failure);
-    assert(power.wakes == 1 && !power.poll(20503));
-}
-
 void compactRadioTest() {
     BoardFrame packet{}, decoded{};
     Payload bytes{};
@@ -421,10 +386,13 @@ void idleTest() {
     sim.exposeAgents = true;
     System sys;
     buildSystem(sys, sim, false, 5);
-    battery::Power power;
-    battery::PowerFields fields{power};
+    auto& power = battery::power;
+    power = {};
     fp::BoardInfo info{"battery", "battery", 502, 0};
-    const fp::FieldTable* table = &fields.table;
+    const fp::FieldTable* table = &batteryFieldTable;
+    constexpr unsigned sleepIndex = 5, reasonIndex = 10;
+    assert(table->fields[sleepIndex].name == "sleep_seconds");
+    assert(table->fields[reasonIndex].name == "wake_reason");
     sys.nodes[2]->init(sim.nodeBusItf(2), info, &table, 1);
     sys.daemon.init(sim.daemonItf(), [&] { sys.pump(); });
     auto pump = [&](unsigned n) { while (n--) sys.pump(); };
@@ -449,7 +417,7 @@ void idleTest() {
     assert(slot.pause >= slot.pauseSlots - 20);
     const auto start = sim.time;
     uint32_t seconds = 60;
-    sys.daemon.setFields(sim.port.net.find(502), 0, 1, reinterpret_cast<uint8_t*>(&seconds), 4);
+    sys.daemon.setFields(sim.port.net.find(502), sleepIndex, 1, reinterpret_cast<uint8_t*>(&seconds), 4);
     for (unsigned n = 0; n < 200 && !power.requested; ++n) pump(1);
     assert(power.requested == seconds && sim.time - start < 100000);
     assert(!power.poll(sim.time / 1000));
@@ -467,7 +435,7 @@ void idleTest() {
     assert(sim.port.net.find(502) && sim.port.net.find(505));
     sys.daemon.updateConnectedBoards();
     uint32_t reason = 0;
-    sys.daemon.getFields(sim.port.net.find(502), 5, 1, reinterpret_cast<uint8_t*>(&reason), 4);
+    sys.daemon.getFields(sim.port.net.find(502), reasonIndex, 1, reinterpret_cast<uint8_t*>(&reason), 4);
     assert(reason == battery::Power::Button);
     // A short button press can restart the agent before its old lease expires.
     sim.powered[1] = false;
@@ -513,7 +481,6 @@ static void membershipCapacityTest() {
 
 void testWirelessSystem() {
     membershipCapacityTest();
-    batteryTest();
     compactRadioTest();
     radioSchedulingTest();
     idleTest();

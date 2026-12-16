@@ -17,15 +17,17 @@ extern ADC_HandleTypeDef hadc1;
 extern RTC_HandleTypeDef hrtc;
 extern "C" void SystemClock_Config();
 
-// v0.10 uses PA3 to switch both output rails and PA0 to sense Interrupt5V.
+// PA3 switches both outputs. PA0 senses Interrupt5V. On v0.7 PC15
+// pulls U5 EN low in sleep. It is unconnected on v0.6 and v0.10.
 static const battery::Hardware hardware = {
-    &hrtc, &hadc1, GPIOA, GPIO_PIN_3, GPIOA, GPIO_PIN_0, SystemClock_Config
+    &hrtc, &hadc1, GPIOA, GPIO_PIN_3, GPIOA, GPIO_PIN_0,
+    GPIOC, GPIO_PIN_15, SystemClock_Config
 };
 
 const fp::FieldTable * fieldTables[] = {
     &batteryFieldTable,
-    &batteryPowerFields.table,
-    &assertFieldTable
+    &assertFieldTable,
+    &batteryGaugeFields
 };
 fp::BoardInfo boardInfo = {
     .boardName = "battery",
