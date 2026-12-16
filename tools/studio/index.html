@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MakerTiles Studio</title>
+<link rel="stylesheet" href="/vendor/codemirror.css">
+<link rel="stylesheet" href="/studio.css">
+<header>
+  <img src="/makertiles.png" alt="MakerTiles">
+  <h1>Studio</h1>
+  <span id="mode">Connecting…</span>
+</header>
+<main>
+  <section class="workspace">
+    <nav>
+      <button id="run" disabled title="Run (Ctrl or ⌘ + Enter)"><svg viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></svg>Run</button>
+      <button id="stop" disabled><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Stop</button>
+      <div class="spacer"></div>
+      <button id="load"><svg viewBox="0 0 24 24"><path d="M2 19V5h7l3 3h9v3M2 19l3-8h17l-3 8z"/></svg>Load script</button>
+      <button id="save"><svg viewBox="0 0 24 24"><path d="M4 3h13l4 4v14H4zM8 3v6h8V3M8 21v-8h9v8"/></svg>Save script</button>
+    </nav>
+    <div class="bar"><span class="tab"><b>&lt;/&gt;</b><span id="filename">monitor.py</span><i id="dirty" hidden>●</i></span>
+      <span class="spacer"></span><small id="cursor"></small><small>Python 3</small></div>
+    <div id="editor"></div>
+    <div class="bar console"><svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></svg> Console <small id="status">Ready</small><div class="spacer"></div><button id="clear">Clear</button></div>
+    <pre id="output" tabindex="0"></pre>
+  </section>
+  <aside>
+    <h2>Boards <span id="count">0</span></h2>
+    <label class="search">
+      <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input type="search" id="filter" placeholder="Search boards and fields" aria-label="Search boards and fields">
+    </label>
+    <div id="boards"></div>
+    <footer>Click a field to insert it into your script.</footer>
+  </aside>
+</main>
+<dialog id="files">
+  <form>
+    <h2 id="title"></h2>
+    <input id="name" aria-label="Python filename" required maxlength="99">
+    <select id="scripts" aria-label="Saved scripts" size="7"></select>
+    <p id="hint"></p>
+    <div><button type="button" id="cancel">Cancel</button><button id="confirm">Save</button></div>
+  </form>
+</dialog>
+<script src="/vendor/codemirror.js"></script>
+<script src="/vendor/python.js"></script>
+<script src="/studio.js"></script>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "makertiles-studio",
+  "private": true,
+  "dependencies": {
+    "codemirror": "5.65.18"
+  }
+}

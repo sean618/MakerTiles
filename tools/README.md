@@ -1,5 +1,75 @@
 # MakerTiles tools
 
+## MakerTiles Studio
+
+Run from the repository root with Python 3.9+ on macOS or Linux. Install
+CodeMirror once per checkout using npm. Studio serves the installed files
+locally and works offline after setup. No Node.js process runs with Studio.
+
+```sh
+npm --prefix tools/studio ci
+```
+
+To try the editor on a laptop without any boards, run
+
+```sh
+PYTHONPATH=daemon/src python3 tools/studio.py --preview --open
+```
+
+Click **Run** to see the starter script print temperatures, then **Stop**.
+Preview simulates a selection of Temperature, Battery and Screen fields.
+Python itself runs locally with your account's permissions. Only run trusted
+scripts. CodeMirror’s MIT license is available at `/vendor/LICENSE` in Studio.
+
+### Use the Pi from your laptop
+
+Connect the USB master to the Pi. Stop any other program using that port.
+End your laptop preview with Ctrl+C to free port 8765. From your laptop,
+open an SSH tunnel, substituting your SSH username and Pi hostname.
+
+```sh
+ssh -L 8765:127.0.0.1:8765 pi@raspberrypi.local
+```
+
+In that SSH session, change into the MakerTiles checkout on the Pi. Install
+npm and pyserial if missing, then install the editor once on the Pi.
+Start Studio as a user with serial port access.
+
+```sh
+sudo apt install python3-serial npm
+npm --prefix tools/studio ci
+PYTHONPATH=daemon/src python3 tools/studio.py
+```
+
+Open the complete private URL printed by Studio in your laptop browser.
+Keep SSH running. The server binds to loopback and generates a fresh access
+token each time. Anyone with the link and access to the port can execute
+Python as that user. Keep the link private and the port off the public network.
+Ctrl+C stops Studio and its worker. Use `--port /dev/ttyACM0` to choose a
+specific serial device or `--http-port` to change the web port and adjust
+the SSH tunnel accordingly.
+
+### Working with scripts
+
+- The editor starts with an example for one Temperature board. Scripts
+  already have `tiles` from the daemon. Avoid calling `makertiles.start()`
+  again. Click a field to insert its Python expression. For duplicate boards,
+  Studio inserts the unique name. To require a confirmed scalar sample,
+  use e.g. `tiles.battery.read_fresh("level")`.
+- The inspector refreshes discovery and readable scalar values about once
+  per second, plus device response time. A dash indicates no fresh reading.
+  It labels streams, arrays and write-only fields. Sleeping boards retain
+  their field names. Hover a field for its Python path and write access.
+- **Run** (Ctrl/⌘ + Enter) executes the editor contents without saving.
+  One script runs at a time. The console shows the last 32,000 characters of
+  stdout and stderr. Interactive stdin is unavailable. Closing the browser
+  leaves the script running. **Stop** kills the worker immediately, so Python
+  cleanup handlers may not run and hardware settings may persist. Studio
+  reconnects after each run or USB loss. It never restarts a script automatically.
+- **Save script** (Ctrl/⌘ + S) and **Load script** use `~/MakerTilesScripts`
+  on the host running Studio. Use `--scripts PATH` to pick a different directory.
+  Copy any laptop preview scripts you want on the Pi into its scripts directory.
+
 ## Handheld temperature logger
 
 Connect USB and the controller to the PC. Use one wireless agent with Temp
