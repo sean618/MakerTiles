@@ -327,6 +327,8 @@ static void MX_TIM3_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN TIM3_Init 2 */
+  // MicroBus advances by 200 us per update. TIM3 runs at 48 MHz.
+  __HAL_TIM_SET_PRESCALER(&htim3, 47);
 
   /* USER CODE END TIM3_Init 2 */
 

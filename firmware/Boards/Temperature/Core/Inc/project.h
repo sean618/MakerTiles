@@ -10,7 +10,11 @@
 #endif
 #include "Libraries/myAssert.h"
 
-#define ENABLE_TEMPERATURE_MODULE
+#ifdef TEMP_V01
+#define ENABLE_TEMPERATURE_MODULE // TMP102
+#else
+#define ENABLE_HDC1080_MODULE // v0.5
+#endif
 
 #define MAX_MICROBUS_TX_PACKETS 4 // Need 4 if we want max data rate from node to master
 #define MAX_MICROBUS_RX_PACKETS 4

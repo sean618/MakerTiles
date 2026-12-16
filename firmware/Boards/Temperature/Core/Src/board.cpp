@@ -37,3 +37,11 @@ extern "C" void boardLoop() {
    loopTemperatureSensor(HAL_GetTick());
 }
 
+// Select the node callbacks explicitly over the weak Cube HAL defaults.
+extern "C" void HAL_GPIO_EXTI_Rising_Callback(uint16_t pin) {
+    if (pin == GPIO_PIN_1) protocol_GPIO_EXTI_Rising_Callback();
+}
+
+extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* timer) {
+    if (timer == &htim3) protocol_TIM_PeriodElapsedCallback();
+}
