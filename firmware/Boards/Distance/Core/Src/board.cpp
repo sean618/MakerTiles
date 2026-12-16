@@ -32,10 +32,3 @@ extern "C" void boardInit() {
 extern "C" void boardLoop() {
    loopDistanceSensor(HAL_GetTick());
 }
-
-
-extern "C" void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-//	if (GPIO_Pin == spiNode.psGpioPin) {
-		protocol_GPIO_EXTI_Rising_Callback();
-//	}
-}

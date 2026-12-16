@@ -400,6 +400,8 @@ static void MX_GPIO_Init(void)
   HAL_NVIC_EnableIRQ(EXTI0_1_IRQn);
 
 /* USER CODE BEGIN MX_GPIO_Init_2 */
+  // v0.5 shares these UART pads with the I2C bus on PB8/PB9.
+  HAL_GPIO_DeInit(GPIOA, GPIO_PIN_2 | GPIO_PIN_3);
 /* USER CODE END MX_GPIO_Init_2 */
 }
 

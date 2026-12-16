@@ -11,6 +11,7 @@
 #include "Libraries/myAssert.h"
 
 #define ENABLE_SCREEN_MODULE
+#define SCREEN_COMMAND_BUFFER_BYTES 2048
 
 #define MAX_MICROBUS_TX_PACKETS 4 // Need 4 if we want max data rate from node to master
 #define MAX_MICROBUS_RX_PACKETS 4

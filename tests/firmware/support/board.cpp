@@ -1,7 +1,10 @@
 #include "board.h"
 #include "stm32/stm32Node.h"
 
-SPI_HandleTypeDef hspi1;
+SPI_HandleTypeDef hspi1, hspi2;
+TIM_HandleTypeDef htim1, htim14, htim16, htim17;
+I2S_HandleTypeDef hi2s1;
+void protocolSendFields(fp::FieldIndex, fp::FieldIndex) {}
 TIM_HandleTypeDef htim3;
 I2C_HandleTypeDef hi2c1;
 static const fp::FieldTable** tables;
@@ -23,7 +26,6 @@ const fp::FieldEntry& field(const char* name) {
         for (unsigned j = 0; j < table.numFields; ++j) {
             const auto& f = table.fields[j];
             if (std::strcmp(f.name, name) == 0) {
-                assert(f.ptr && f.span == 1 && !f.getFieldFn && !f.setFieldFn);
                 return f;
             }
         }

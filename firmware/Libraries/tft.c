@@ -119,54 +119,27 @@ typedef struct {
 tTftDrv tftDrv = {};
 
 
-// bool spiDmaBusy = 0;
+enum { transferTimeoutMs = 100 };
 
-static void writeDma(void *data, uint16_t length) {
-    // spiDmaBusy = 1;
-    // HAL_SPI_Transmit(tftDrv.spi, data, length, HAL_MAX_DELAY);
-    // return;
-
-// #ifdef __STM32F0xx_HAL_H
-//    tftDrv.spi->hdmatx->Instance->CCR =  (DMA_CCR_MINC | DMA_CCR_DIR); // Memory increment, direction to peripherial
-//    tftDrv.spi->hdmatx->Instance->CMAR  = (uint32_t) data; // Source address
-//    tftDrv.spi->hdmatx->Instance->CPAR  = (uint32_t) &tftDrv.spi->Instance->DR; // Destination address
-//    tftDrv.spi->hdmatx->Instance->CNDTR = length;
-//    tftDrv.spi->Instance->CR1 &= ~(SPI_CR1_SPE);  // Disable SPI
-//    tftDrv.spi->Instance->CR2 |= SPI_CR2_TXDMAEN; // Enable DMA transfer
-//    tftDrv.spi->Instance->CR1 |= SPI_CR1_SPE;     // Enable SPI
-//    tftDrv.spi->hdmatx->Instance->CCR |= DMA_CCR_EN;     // Start DMA transfer
-// #else
-    HAL_SPI_Transmit_DMA(tftDrv.spi, data, length);
-// #endif
+bool dmaBusy(void) {
+    return HAL_SPI_GetState(tftDrv.spi) != HAL_SPI_STATE_READY ||
+           HAL_DMA_GetState(tftDrv.spi->hdmatx) == HAL_DMA_STATE_BUSY;
 }
 
-bool dmaBusy() {
-    // return spiDmaBusy;
-    
-    // return (tftDrv.spi->State != HAL_SPI_STATE_READY);
-    // return tftDrv.dmaBusy;
-#ifdef __STM32F0xx_HAL_H
-    return ((__HAL_DMA_GET_COUNTER(tftDrv.spi->hdmatx) > 0) && (tftDrv.spi->hdmatx->Lock == HAL_LOCKED));
-#else
-    return (tftDrv.spi->hdmatx->Lock == HAL_LOCKED);
-#endif
+static bool abortTransfer(void) {
+    softAssert(false, "Screen SPI transfer failed");
+    HAL_SPI_Abort(tftDrv.spi);
+    finishDmaWrite();
+    return false;
 }
 
-// void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi) {
-//     if (hspi == tftDrv.spi) {
-//         spiDmaBusy = 0;
-//     }
-// }
-
-void waitForDma(void) {
-    uint32_t startTicks = HAL_GetTick();
-    while(dmaBusy()) {
-        if (HAL_GetTick() > 100 + startTicks) {
-            softAssert(0, "Screen SPI DMA timed out");
-            break;
-        }
+bool waitForDma(void) {
+    const uint32_t start = HAL_GetTick();
+    while (dmaBusy()) {
+        if (HAL_GetTick() - start >= transferTimeoutMs) return abortTransfer();
     }
-    // softAssert(!dmaBusy(), "");
+    if (HAL_SPI_GetError(tftDrv.spi) != HAL_SPI_ERROR_NONE) return abortTransfer();
+    return true;
 }
 
 static void tftReset() {
@@ -182,22 +155,23 @@ static void tftReset() {
 void tftWriteCommand(uint8_t cmd) {
     HAL_GPIO_WritePin(tftDrv.csGpioSection, tftDrv.csGpioPin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(tftDrv.dcGpioSection, tftDrv.dcGpioPin, GPIO_PIN_RESET);
-    HAL_SPI_Transmit(tftDrv.spi, &cmd, 1, HAL_MAX_DELAY);
+    if (HAL_SPI_Transmit(tftDrv.spi, &cmd, 1, transferTimeoutMs) != HAL_OK) abortTransfer();
     HAL_GPIO_WritePin(tftDrv.csGpioSection, tftDrv.csGpioPin, GPIO_PIN_SET);
 }
 
 void tftWriteDataBlocking(uint8_t* buff, uint16_t buff_size) {
     HAL_GPIO_WritePin(tftDrv.csGpioSection, tftDrv.csGpioPin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(tftDrv.dcGpioSection, tftDrv.dcGpioPin, GPIO_PIN_SET);
-    HAL_SPI_Transmit(tftDrv.spi, buff, buff_size, HAL_MAX_DELAY);
+    if (HAL_SPI_Transmit(tftDrv.spi, buff, buff_size, transferTimeoutMs) != HAL_OK) abortTransfer();
     HAL_GPIO_WritePin(tftDrv.csGpioSection, tftDrv.csGpioPin, GPIO_PIN_SET);
 }
 
-void tftWriteDataDma(uint8_t* buff, uint16_t buff_size) {
+bool tftWriteDataDma(uint8_t* buff, uint16_t buff_size) {
     // tftWriteDataBlocking(buff, buff_size);
     HAL_GPIO_WritePin(tftDrv.csGpioSection, tftDrv.csGpioPin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(tftDrv.dcGpioSection, tftDrv.dcGpioPin, GPIO_PIN_SET);
-    writeDma(buff, buff_size);
+    if (HAL_SPI_Transmit_DMA(tftDrv.spi, buff, buff_size) != HAL_OK) return abortTransfer();
+    return waitForDma();
 }
 
 void finishDmaWrite() {
@@ -324,20 +298,9 @@ void initTft(GPIO_TypeDef* csGpioSection, uint16_t csGpioPin, GPIO_TypeDef* dcGp
 }
 
 void tftSetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
-    static uint16_t lastX0 = 0xFFFF;
-    static uint16_t lastX1 = 0xFFFF;
-    static uint16_t lastY0 = 0xFFFF;
-    static uint16_t lastY1 = 0xFFFF;
-    if (x0 != lastX0 || x1 != lastX1) {
-        WRITE_CMD_AND_DATA(CASET, (x0 >> 8) & 0xFF, x0 & 0xFF, (x1 >> 8) & 0xFF, x1 & 0xFF);
-        lastX0 = x0;
-        lastX1 = x1;
-    }
-    if (y0 != lastY0 || y1 != lastY1) {
-        WRITE_CMD_AND_DATA(RASET, (y0 >> 8) & 0xFF, y0 & 0xFF, (y1 >> 8) & 0xFF, y1 & 0xFF);
-        lastY0 = y0;
-        lastY1 = y1;
-    }
+    // Reissue both coordinates even after an interrupted transfer.
+    WRITE_CMD_AND_DATA(CASET, (uint8_t)(x0 >> 8), (uint8_t)x0, (uint8_t)(x1 >> 8), (uint8_t)x1);
+    WRITE_CMD_AND_DATA(RASET, (uint8_t)(y0 >> 8), (uint8_t)y0, (uint8_t)(y1 >> 8), (uint8_t)y1);
     tftWriteCommand(RAM_WR);
 }
 

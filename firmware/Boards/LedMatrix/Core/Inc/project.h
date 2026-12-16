@@ -11,6 +11,7 @@
 #include "Libraries/myAssert.h"
 
 #define ENABLE_LED_MODULE
+#define LED_TIMER_CLK_FREQUENCY 64000000
 #define LED_STRIP_MAX_LEDS 49
 #define FIXED_NUM_LEDS 49
 #define FIXED_LED_PANEL_WIDTH 0

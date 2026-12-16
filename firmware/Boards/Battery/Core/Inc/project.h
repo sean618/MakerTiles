@@ -1,6 +1,9 @@
 
 #ifndef PROJECT_H
 #define PROJECT_H
+
+#define BOARD_HANDLES_PS_EXTI
+#define BOARD_HANDLES_TIMER_CALLBACK
 #define FP_HOST_ASSERT 0
 
 #include "stm32g030xx.h" // GPIO defs

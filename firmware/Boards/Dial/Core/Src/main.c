@@ -46,6 +46,10 @@ DMA_HandleTypeDef hdma_spi1_rx;
 DMA_HandleTypeDef hdma_spi1_tx;
 
 /* USER CODE BEGIN PV */
+TIM_HandleTypeDef htim1;
+TIM_HandleTypeDef htim3;
+extern void boardInit(void);
+extern void boardLoop(void);
 
 /* USER CODE END PV */
 
@@ -60,6 +64,19 @@ static void MX_SPI1_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void initBoardTimer(TIM_HandleTypeDef *timer, TIM_TypeDef *instance,
+                           uint32_t periodUs, IRQn_Type irq, uint32_t priority)
+{
+  timer->Instance = instance;
+  timer->Init.Prescaler = HAL_RCC_GetPCLK1Freq() / 1000000U - 1U;
+  timer->Init.Period = periodUs - 1U;
+  timer->Init.CounterMode = TIM_COUNTERMODE_UP;
+  timer->Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  if (HAL_TIM_Base_Init(timer) != HAL_OK) Error_Handler();
+  __HAL_TIM_CLEAR_FLAG(timer, TIM_FLAG_UPDATE);
+  HAL_NVIC_SetPriority(irq, priority, 0);
+  HAL_NVIC_EnableIRQ(irq);
+}
 
 /* USER CODE END 0 */
 
@@ -95,6 +112,13 @@ int main(void)
   MX_DMA_Init();
   MX_SPI1_Init();
   /* USER CODE BEGIN 2 */
+  __HAL_RCC_TIM1_CLK_ENABLE();
+  __HAL_RCC_TIM3_CLK_ENABLE();
+  initBoardTimer(&htim1, TIM1, 1000, TIM1_BRK_UP_TRG_COM_IRQn, 3);
+  initBoardTimer(&htim3, TIM3, 200, TIM3_IRQn, 2);
+  boardInit();
+  HAL_NVIC_SetPriority(EXTI0_1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI0_1_IRQn);
 
   /* USER CODE END 2 */
 
@@ -105,6 +129,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    boardLoop();
   }
   /* USER CODE END 3 */
 }
@@ -233,6 +258,10 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
+  // SW7 shorts each encoder contact to ground. PA3 has an external pulldown.
+  GPIO_InitStruct.Pin = GPIO_PIN_11 | GPIO_PIN_12;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE END MX_GPIO_Init_2 */
 }

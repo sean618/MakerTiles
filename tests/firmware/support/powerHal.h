@@ -3,19 +3,11 @@
 #include <cassert>
 #include <cstdlib>
 
-enum GPIO_PinState { GPIO_PIN_RESET, GPIO_PIN_SET };
 enum { GPIO_MODE_INPUT, GPIO_MODE_OUTPUT_OD, GPIO_MODE_AF_PP, GPIO_MODE_ANALOG,
        GPIO_MODE_IT_FALLING, GPIO_SPEED_FREQ_LOW, GPIO_AF0_SPI1, GPIO_NOPULL, GPIO_PULLUP };
 struct GPIO_InitTypeDef { unsigned Pin, Mode, Pull, Speed, Alternate; };
 inline void HAL_GPIO_Init(GPIO_TypeDef*, GPIO_InitTypeDef*) {}
 inline void HAL_GPIO_DeInit(GPIO_TypeDef*, uint16_t) {}
-inline GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef* port, uint16_t pin) {
-    return (port->pins & pin) ? GPIO_PIN_SET : GPIO_PIN_RESET;
-}
-inline void HAL_GPIO_WritePin(GPIO_TypeDef* port, uint16_t pin, GPIO_PinState state) {
-    if (state == GPIO_PIN_SET) port->pins |= pin;
-    else port->pins &= ~pin;
-}
 inline void __HAL_RCC_GPIOC_CLK_ENABLE() {}
 struct Interrupts { unsigned IMR1 = GPIO_PIN_1; };
 inline Interrupts interrupts;

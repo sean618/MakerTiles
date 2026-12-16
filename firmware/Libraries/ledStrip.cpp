@@ -9,6 +9,7 @@
 #include <string.h>
 #include "FieldProtocol/fpCommon.hpp"
 #include "ledStrip.h"
+#include "microbus/src/util.hpp"
 #include "myAssert.h"  // myAssert macro
 #include "useful.h"    // MIN/MAX
 
@@ -45,8 +46,9 @@
 //           350, 850 => 
 //           22, 58 => 345, 906
 
-#define ONE_HIGH_PERIOD   (58) // ((2 * COUNTER_PERIOD) / 3) // High for first 2/3 of period, High for ~416ns then low for ~833ns
-#define ZERO_HIGH_PERIOD  (22) // ((1 * COUNTER_PERIOD) / 3) // High for first 1/3 of period, High for ~833ns then low for ~416ns
+static_assert(COUNTER_PERIOD == 80, "LED PWM timing assumes a 64 MHz timer");
+#define ONE_HIGH_PERIOD 58
+#define ZERO_HIGH_PERIOD 22
 
 // #define MAX_CURRENT_PER_RGB_LED_MA_x8 91 // 11.4mA for ws2812b eco
 // #define FIXED_CURRENT_PER_LED_MA_x8 11     // 1.32mA for ws2812b eco
@@ -127,6 +129,16 @@ static bool setUserBrightnessField(fp::FieldEntry * field, fp::FieldIndex fieldI
 	return true;
 }
 
+#if FIXED_NUM_LEDS == 0
+static bool setDimension(fp::FieldEntry* field, fp::FieldIndex, fp::FieldIndex, uint8_t* data) {
+    uint16_t value;
+    memcpy(&value, data, sizeof(value));
+    if (!value || value > LED_STRIP_MAX_LEDS) return rejectFieldWrite("Invalid LED dimensions");
+    *static_cast<uint16_t*>(field->ptr) = value;
+    return true;
+}
+#endif
+
 fp::FieldEntry ledStripFields[] = {
     // ptr                          ,  name             ,          span,                  type,                       size,   flags,                                               setFieldFn,              getFieldFn, units
 	{ &ledDrv.userBrightness        , "brightness",                1,                  fp::FieldDataType::Uint,     1,      fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  &setUserBrightnessField, nullptr,  ""},
@@ -136,8 +148,8 @@ fp::FieldEntry ledStripFields[] = {
 	{ &ledDrv.lastEstimatedCurrentMa, "current",                   1,                  fp::FieldDataType::Uint,     2,      fp::FieldFlags::Gettable,                            nullptr,                 nullptr,  ""},
 	{ &ledDrv.maxCurrentMa          , "max_current",               1,                  fp::FieldDataType::Uint,     2,      fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  nullptr,                 nullptr,  ""},
 #if (FIXED_NUM_LEDS == 0)
-	{ &ledDrv.numLeds               , "num_leds",                  1,                  fp::FieldDataType::Uint,     2,      fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  nullptr,                 nullptr,  ""},
-	{ &ledDrv.panelWidth            , "serpentine_panel_width",    1,                  fp::FieldDataType::Uint,     2,      fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  nullptr,                 nullptr,  ""},
+	{ &ledDrv.numLeds               , "num_leds",                  1,                  fp::FieldDataType::Uint,     2,      fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  setDimension,            nullptr,  ""},
+	{ &ledDrv.panelWidth            , "serpentine_panel_width",    1,                  fp::FieldDataType::Uint,     2,      fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  setDimension,            nullptr,  ""},
 #endif
 };
 
@@ -251,7 +263,12 @@ static void setBuffer(uint16_t index, colourStruct colour) {
 static void setupNextLedDma(uint8_t * buffer) {
 	static uint32_t current = 0;
 	static uint32_t maxCurrent = 0;
-	uint32_t numLeds = ledDrv.numLeds;
+	// Only the DMA callback owns the geometry of the current frame.
+    static uint16_t numLeds, width;
+    if (ledDrv.dmaCount == 0) {
+        numLeds = ledDrv.numLeds;
+        width = ledDrv.panelWidth;
+    }
 	uint32_t ledIndex = ledDrv.dmaCount - RESET_COUNT;
 	
 	if (ledDrv.dmaCount < RESET_COUNT) {
@@ -265,12 +282,13 @@ static void setupNextLedDma(uint8_t * buffer) {
 		// Find the pixel crossponding to the led
 		// The LED panels have every other rows flipped (because it snakes)
 		uint32_t pixelIndex = ledIndex;
-		uint32_t ledDown = ledIndex / ledDrv.panelWidth; // TODO: kind of expensive to do this integer divide
-		uint32_t ledAcross = ledIndex % ledDrv.panelWidth;
-		bool rowFlipped = (ledDown % 2 == 1);
-		if (rowFlipped) {
-			pixelIndex = (ledIndex + ledDrv.panelWidth - 1 - (2 * ledAcross));
-		}
+        const uint32_t row = ledIndex / width;
+        const uint32_t column = ledIndex % width;
+        if (row & 1) {
+            const auto start = ledIndex - column;
+            const auto length = MIN(width, numLeds - start);
+            pixelIndex = start + length - 1 - column;
+        }
 
 		// Do brightness and gamma correction here because the operation is lossy - this way the raw colours remain intact			
 		// Could use a separate buffer to store gamma corrected, brightness corrected values?
@@ -292,12 +310,14 @@ static void setupNextLedDma(uint8_t * buffer) {
 
 		// Update the expected current
 		current += (red + green + blue);
-		// Dim the LED strip if max current exceeded 
-		if (current > maxCurrent) {
-			ledDrv.exceededCurrent = 1;
-			setUserBrightness(5);
-			ledDrv.dmaCount = 0; // Go back to the beginning and set use the lower brightness
-		}
+        // Restart at the reset preamble so the next pass recomputes its
+        // budget. If the reduced level still exceeds it, send a dark frame.
+        if (current > maxCurrent && ledDrv.userBrightness) {
+            ledDrv.exceededCurrent = 1;
+            setUserBrightness(ledDrv.userBrightness > 5 ? 5 : 0);
+            ledDrv.dmaCount = 0;
+            return;
+        }
 	} else {
 		ledDrv.lastEstimatedCurrentMa = (MAX_CURRENT_PER_RGB_LED_MA_x8 * current ) / (256 * 8);
 		memset(buffer, 0, ONE_LED_DMA_LENGTH * sizeof(ledDmaBuffer[0]));
@@ -331,6 +351,7 @@ void ledStrip_TIM_PWM_PulseFinishedHalfCpltCallback() {
 }
 
 static void showLedData() {
+    microbus::detail::InterruptGuard guard;
 	// This will start the DMA reset loop
 	ledDrv.dmaCount = 0;
 	ledDrv.show = true;

@@ -1,4 +1,5 @@
 #include "dcmotors.h"
+#include "microbus/src/util.hpp"
 #ifdef ENABLE_DCMOTOR_MODULE
 
 #include <stdio.h>
@@ -54,8 +55,24 @@ uint16_t adcReadings[NUM_DCMOTORS] = {0};
 
 dcmotorBoardDriver dcmDrv = {0};
 
+static uint32_t lastCommand[NUM_DCMOTORS];
+
+static bool setPowers(fp::FieldEntry*, fp::FieldIndex offset, fp::FieldIndex count, uint8_t* data) {
+    if (offset >= NUM_DCMOTORS || count > NUM_DCMOTORS - offset) return rejectFieldWrite("Invalid motor range");
+    int32_t values[NUM_DCMOTORS];
+    memcpy(values, data, count * sizeof(int32_t));
+    for (unsigned i = 0; i < count; ++i)
+        if (values[i] < -100 || values[i] > 100) return rejectFieldWrite("Invalid motor power");
+    const auto now = HAL_GetTick();
+    for (unsigned i = 0; i < count; ++i) {
+        lastCommand[offset + i] = now;
+        dcmDrv.desiredVoltagePercent[offset + i] = values[i];
+    }
+    return true;
+}
+
 const fp::FieldEntry dcmotorsFields[] = {
-    {&dcmDrv.desiredVoltagePercent[0],   "powers",          NUM_DCMOTORS,  fp::FieldDataType::Int,      4,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, "percentage"},
+    {&dcmDrv.desiredVoltagePercent[0],   "powers",          NUM_DCMOTORS,  fp::FieldDataType::Int,      4,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, setPowers, NULL, "percentage"},
     {&dcmDrv.brake[0],                   "braking",        NUM_DCMOTORS,  fp::FieldDataType::Boolean,  1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, NULL},
     {&dcmDrv.acceleration[0],            "accelerations",   NUM_DCMOTORS,  fp::FieldDataType::Uint,     4,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, NULL},
     {&dcmDrv.deceleration[0],            "decelerations",   NUM_DCMOTORS,  fp::FieldDataType::Uint,     4,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, NULL},
@@ -146,8 +163,11 @@ void readRpms() {
             dcmDrv.counts[i][j] = dcmDrv.counts[i][j+1];
         }
 
-        dcmDrv.counts[i][RPM_SMOOTHING_BUFFER-1] = dcmDrv.encoderCount[i];
-        dcmDrv.encoderCount[i] = 0;
+        {
+            microbus::detail::InterruptGuard guard;
+            dcmDrv.counts[i][RPM_SMOOTHING_BUFFER-1] = dcmDrv.encoderCount[i];
+            dcmDrv.encoderCount[i] = 0;
+        }
 
         uint32_t sum = 0;
         for (uint32_t j=0; j<RPM_SMOOTHING_BUFFER; j++) {
@@ -159,8 +179,15 @@ void readRpms() {
 
 }
 
-void updateMotor() {
+void updateMotor(bool fault) {
     for (uint32_t i=0; i<NUM_DCMOTORS; i++) {
+        microbus::detail::InterruptGuard guard;
+        // Sample the tick inside the critical section so a fresh command
+        // cannot appear to be a whole tick cycle old.
+        if (fault || HAL_GetTick() - lastCommand[i] >= MOTOR_COMMAND_TIMEOUT_MS) {
+            dcmDrv.desiredVoltagePercent[i] = 0;
+            dcmDrv.VoltagePercent[i] = 0;
+        }
         updateMotorVelocity(i);
         setPWM(i);
     }
@@ -182,9 +209,6 @@ void initDCMotors(TIM_HandleTypeDef * tim1s[], uint32_t tim1Channels[], TIM_Hand
         dcmDrv.deceleration[i] = 1; // Percentage change per msec - 100ms to fully ramp down
         dcmDrv.acceleration[i] = 1; // Percentage change per msec - 100ms to fully ramp up
         dcmDrv.desiredVoltagePercent[i] = 0;
-        
-
-        dcmDrv.desiredVoltagePercent[i] = 20;
 
         dcmDrv.tim1[i] = tim1s[i];
         dcmDrv.channel1[i] = tim1Channels[i];
@@ -199,15 +223,15 @@ void initDCMotors(TIM_HandleTypeDef * tim1s[], uint32_t tim1Channels[], TIM_Hand
     }
 }
 
-void loopDCMotors(uint32_t ticks) {
-    static uint32_t nextTick = 0;
-    if (nextTick <= ticks) {
+void loopDCMotors(uint32_t ticks, bool fault) {
+    static uint32_t nextTick = ticks;
+    if (int32_t(ticks - nextTick) >= 0) {
         nextTick = ticks + 2; // Update every 2ms
-        updateMotor();
+        updateMotor(fault);
     }
 
-    static uint32_t nextTickRpms = 0;
-    if (nextTickRpms <= ticks) {
+    static uint32_t nextTickRpms = ticks;
+    if (int32_t(ticks - nextTickRpms) >= 0) {
         nextTickRpms = ticks + 10; // Update every 10ms
         readRpms();
     }

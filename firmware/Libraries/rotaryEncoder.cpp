@@ -111,6 +111,8 @@ void initRotaryEncoder(GPIO_TypeDef * portA, uint16_t pinA, GPIO_TypeDef * portB
     rotaryDrv.portB = portB;
     rotaryDrv.pinA = pinA;
     rotaryDrv.pinB = pinB;
+    rotaryDrv.lastStateA = HAL_GPIO_ReadPin(portA, pinA) == GPIO_PIN_SET;
+    rotaryDrv.lastStateB = HAL_GPIO_ReadPin(portB, pinB) == GPIO_PIN_SET;
     rotaryDrv.min = -1000000;
     rotaryDrv.max = 10000000;
 

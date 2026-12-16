@@ -1,4 +1,5 @@
 #include "microphone.h"
+#include "microbus/src/util.hpp"
 
 #ifdef ENABLE_MICROPHONE_MODULE
 
@@ -53,7 +54,7 @@ typedef struct {
 
     uint16_t peakLoudness;
     uint64_t averageLoudnessSumSquares;
-    uint16_t averageLoudnessNumSamples;
+    uint32_t averageLoudnessNumSamples;
 
     // uint8_t sbSamples[MAX_SB_SAMPLES];
     // uint32_t sbSamplesIndex;
@@ -81,17 +82,38 @@ uint8_t * getPeakLoudness(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp
 // Just zero it after read
 uint8_t * getAverageLoudness(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIndex numFields) {
     static uint16_t storedAverage;
-    uint64_t tmp = microphoneDrv.averageLoudnessSumSquares / microphoneDrv.averageLoudnessNumSamples;
-    storedAverage = tmp;
-    microphoneDrv.averageLoudnessNumSamples = 0;
-    microphoneDrv.averageLoudnessSumSquares = 0;
+    uint64_t sum;
+    uint32_t count;
+    {
+        microbus::detail::InterruptGuard guard;
+        sum = microphoneDrv.averageLoudnessSumSquares;
+        count = microphoneDrv.averageLoudnessNumSamples;
+        microphoneDrv.averageLoudnessNumSamples = 0;
+        microphoneDrv.averageLoudnessSumSquares = 0;
+    }
+    storedAverage = count ? sum / count : 0;
     return (uint8_t *) &storedAverage;
+}
+
+static bool setFormat(fp::FieldEntry*, fp::FieldIndex, fp::FieldIndex, uint8_t* data) {
+    microbus::detail::InterruptGuard guard;
+    if (microphoneDrv.sample12bNot8b != bool(*data)) {
+        microphoneDrv.outgoingIndex = 0;
+        microphoneDrv.sample12bNot8b = *data;
+    }
+    return true;
+}
+
+static bool setSampleRate(fp::FieldEntry*, fp::FieldIndex, fp::FieldIndex, uint8_t* data) {
+    if (*data != 1 && *data != 2 && *data != 4 && *data != 8) return rejectFieldWrite("Invalid microphone rate");
+    microphoneDrv.frequency4kMulti = *data;
+    return true;
 }
 
 fp::FieldEntry microphoneFields[] = {
     {&microphoneDrv.recording,         "full_recording",            1,                 fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, NULL},
-    {&microphoneDrv.frequency4kMulti,  "frequency_4k_multiplier",   1,                 fp::FieldDataType::Uint,      1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, NULL},
-    {&microphoneDrv.sample12bNot8b,    "12b_not_8b",                1,                 fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, NULL, NULL, NULL},
+    {&microphoneDrv.frequency4kMulti,  "frequency_4k_multiplier",   1,                 fp::FieldDataType::Uint,      1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, setSampleRate, NULL, NULL},
+    {&microphoneDrv.sample12bNot8b,    "12b_not_8b",                1,                 fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable, setFormat, NULL, NULL},
     {&microphoneDrv.samples16b[0],     "samples_12b",               NUM_12B_SAMPLES,   fp::FieldDataType::Int,       2,  fp::FieldFlags::Gettable | fp::FieldFlags::Streaming, NULL, NULL, NULL},
     {&microphoneDrv.samples8b[0],      "samples_8b",                NUM_8B_SAMPLES,    fp::FieldDataType::Int,       1,  fp::FieldFlags::Gettable | fp::FieldFlags::Streaming, NULL, NULL, NULL},
     {NULL,                             "peak_loudness",              1,                 fp::FieldDataType::Uint,       2,  fp::FieldFlags::Gettable, NULL, &getPeakLoudness, NULL},
@@ -147,16 +169,16 @@ void addSampleToOutgoingBuffer(int16_t sample) {
             protocolSendFields(3, NUM_12B_SAMPLES);
         }
     } else {
-        microphoneDrv.outgoing8bBuffer[microphoneDrv.outgoingIndex] = sample;
+        microphoneDrv.outgoing8bBuffer[microphoneDrv.outgoingIndex] = sample >> 4;
         microphoneDrv.outgoingIndex++;
 
         if (microphoneDrv.outgoingIndex >= NUM_8B_SAMPLES) {
             microphoneDrv.outgoingIndex = 0;
             for (uint32_t i=0; i<NUM_8B_SAMPLES; i++) {
-                microphoneDrv.samples8b[i] = microphoneDrv.outgoing8bBuffer[i] >> 4;
+                microphoneDrv.samples8b[i] = microphoneDrv.outgoing8bBuffer[i];
             }
             microphoneDrv.txCount++;
-            protocolSendFields(4, NUM_8B_SAMPLES);
+            protocolSendFields(3 + NUM_12B_SAMPLES, NUM_8B_SAMPLES);
         }
     }
 } 

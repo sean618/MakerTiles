@@ -9,6 +9,7 @@ extern "C" {
 #include "bno055.h"
 }
 #include "imu.h"
+#include "microbus/src/util.hpp"
 
 typedef struct {
     int16_t x;
@@ -40,9 +41,9 @@ const fp::FieldEntry imuFields[] = {
     { &imu.acceleration.x,           "acceleration_x",        1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "m/s^2"   }, 
     { &imu.acceleration.y,           "acceleration_y",        1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "m/s^2"   }, 
     { &imu.acceleration.z,           "acceleration_z",        1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "m/s^2"   }, 
-    { &imu.angularVelocity.x,        "angular_velocity_x",    1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "m/s"     }, 
-    { &imu.angularVelocity.y,        "angular_velocity_y",    1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "m/s"     }, 
-    { &imu.angularVelocity.z,        "angular_velocity_z",    1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "m/s"     }, 
+    { &imu.angularVelocity.x,        "angular_velocity_x",    1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "deg/s"     },
+    { &imu.angularVelocity.y,        "angular_velocity_y",    1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "deg/s"     },
+    { &imu.angularVelocity.z,        "angular_velocity_z",    1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, "deg/s"     },
     { &imu.gravity.x,                "gravity_x",             1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, NULL      }, 
     { &imu.gravity.y,                "gravity_y",             1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, NULL      }, 
     { &imu.gravity.z,                "gravity_z",             1,  fp::FieldDataType::Float,  4,  fp::FieldFlags::Gettable, NULL, NULL, NULL      },
@@ -138,7 +139,7 @@ static int8_t BNO055_I2C_bus_read(uint8_t dev_addr, uint8_t reg_addr, uint8_t *r
 
 #endif
 
-void readAndProcess() {
+static bool readAndProcess() {
     // readMultipleTimesAndGetClosestValue2(&imu.orientation, readOrientation, 3); - debug
     // 3.7ms for 3 reads
     
@@ -147,12 +148,11 @@ void readAndProcess() {
     struct bno055_gravity_t gravityInt;
     struct bno055_euler_t orientationInt;
 
-    softAssert(BNO055_SUCCESS == bno055_read_gyro_xyz(&angularVelocityInt), "Read gyro failed");
-    softAssert(BNO055_SUCCESS == bno055_read_linear_accel_xyz(&accelerationInt), "Read acceleration failed");
-    softAssert(BNO055_SUCCESS == bno055_read_gravity_xyz(&gravityInt), "Read gravity failed");
-    softAssert(BNO055_SUCCESS == bno055_read_euler_hrp(&orientationInt), "Read orientation failed");
-    
-    imu.sumGravityX100 = gravityInt.x + gravityInt.y + gravityInt.z;
+    if (bno055_read_gyro_xyz(&angularVelocityInt) != BNO055_SUCCESS ||
+        bno055_read_linear_accel_xyz(&accelerationInt) != BNO055_SUCCESS ||
+        bno055_read_gravity_xyz(&gravityInt) != BNO055_SUCCESS ||
+        bno055_read_euler_hrp(&orientationInt) != BNO055_SUCCESS)
+        return false;
 
     softAssert(orientationInt.p > (-180 * 16) && orientationInt.p < (180 * 16), "Invalid pitch");
     softAssert(orientationInt.r > (-180 * 16) && orientationInt.r < (180 * 16), "Invalid roll");
@@ -161,32 +161,52 @@ void readAndProcess() {
     softAssert(gravityInt.y < (10*100) && gravityInt.y > (-10 * 100), "Invalid gravity");
     softAssert(gravityInt.z < (10*100) && gravityInt.z > (-10 * 100), "Invalid gravity");
 
-    imu.angularVelocity.x = angularVelocityInt.x / BNO055_GYRO_DIV_DPS;
-    imu.angularVelocity.y = angularVelocityInt.y / BNO055_GYRO_DIV_DPS;
-    imu.angularVelocity.z = angularVelocityInt.z / BNO055_GYRO_DIV_DPS;
+    // Keep the software floating-point conversions out of the critical section.
+    decltype(imu.angularVelocity) velocity;
+    decltype(imu.orientation) orientation;
+    decltype(imu.acceleration) acceleration;
+    decltype(imu.gravity) gravity;
+    velocity.x = angularVelocityInt.x / BNO055_GYRO_DIV_DPS;
+    velocity.y = angularVelocityInt.y / BNO055_GYRO_DIV_DPS;
+    velocity.z = angularVelocityInt.z / BNO055_GYRO_DIV_DPS;
 
-    imu.acceleration.x = accelerationInt.x / BNO055_LINEAR_ACCEL_DIV_MSQ;
-    imu.acceleration.y = accelerationInt.y / BNO055_LINEAR_ACCEL_DIV_MSQ;
-    imu.acceleration.z = accelerationInt.z / BNO055_LINEAR_ACCEL_DIV_MSQ;
+    acceleration.x = accelerationInt.x / BNO055_LINEAR_ACCEL_DIV_MSQ;
+    acceleration.y = accelerationInt.y / BNO055_LINEAR_ACCEL_DIV_MSQ;
+    acceleration.z = accelerationInt.z / BNO055_LINEAR_ACCEL_DIV_MSQ;
 
-    imu.gravity.x = gravityInt.x / BNO055_GRAVITY_DIV_MSQ;
-    imu.gravity.y = gravityInt.y / BNO055_GRAVITY_DIV_MSQ;
-    imu.gravity.z = gravityInt.z / BNO055_GRAVITY_DIV_MSQ;
+    gravity.x = gravityInt.x / BNO055_GRAVITY_DIV_MSQ;
+    gravity.y = gravityInt.y / BNO055_GRAVITY_DIV_MSQ;
+    gravity.z = gravityInt.z / BNO055_GRAVITY_DIV_MSQ;
 
-    imu.orientation.r = orientationInt.r / BNO055_EULER_DIV_DEG;
-    imu.orientation.h = orientationInt.h / BNO055_EULER_DIV_DEG;
-    imu.orientation.p = orientationInt.p / BNO055_EULER_DIV_DEG;
+    orientation.r = orientationInt.r / BNO055_EULER_DIV_DEG;
+    orientation.h = orientationInt.h / BNO055_EULER_DIV_DEG;
+    orientation.p = orientationInt.p / BNO055_EULER_DIV_DEG;
+    microbus::detail::InterruptGuard guard;
+    imu.angularVelocity = velocity;
+    imu.orientation = orientation;
+    imu.acceleration = acceleration;
+    imu.gravity = gravity;
+    return true;
 }
 
-// ======================== //
+namespace {
+enum class Phase { Reset, Boot, Sample };
+Phase phase;
+GPIO_TypeDef *resetPort, *indicatorPort;
+uint16_t resetPin, indicatorPin;
+uint32_t due;
 
-uint8_t testImu() {
-    readAndProcess();
-    // Just check Gravity values are sensible
-    uint8_t failed = (imu.sumGravityX100 < 900 || imu.sumGravityX100 > 2000);
-    softAssert(!failed, "IMU self test failed");
-    return failed;
+void restart() {
+    HAL_GPIO_WritePin(resetPort, resetPin, GPIO_PIN_RESET);
+    phase = Phase::Reset;
+    due = HAL_GetTick() + 1000;
+    microbus::detail::InterruptGuard guard;
+    imu.orientation = {NAN, NAN, NAN};
+    imu.angularVelocity = {NAN, NAN, NAN};
+    imu.acceleration = {NAN, NAN, NAN};
+    imu.gravity = {NAN, NAN, NAN};
 }
+} // namespace
 
 void initImu(GPIO_TypeDef* resetGpio, uint16_t resetGpioPin,
                     GPIO_TypeDef* bootloaderGpio, uint16_t bootloaderGpioPin, 
@@ -213,32 +233,40 @@ void initImu(GPIO_TypeDef* resetGpio, uint16_t resetGpioPin,
             
     // Ensure bootloader is not selected
     HAL_GPIO_WritePin(bootloaderGpio, bootloaderGpioPin, GPIO_PIN_SET);
-    HAL_Delay(10);
-    // Apply reset
-    HAL_GPIO_WritePin(resetGpio, resetGpioPin, GPIO_PIN_RESET);
-    HAL_Delay(1000);
-    // Release reset
-    HAL_GPIO_WritePin(resetGpio, resetGpioPin, GPIO_PIN_SET);
-    HAL_Delay(1000);
-    softAssert(HAL_GPIO_ReadPin(bootloadIndicatorGpio, bootloadIndicatorGpioPin) == GPIO_PIN_RESET, "Bootloader indicator not set");
-
+    resetPort = resetGpio;
+    resetPin = resetGpioPin;
+    indicatorPort = bootloadIndicatorGpio;
+    indicatorPin = bootloadIndicatorGpioPin;
     imu.bno055.delay_msec = BNO055_delay_msec;
     imu.bno055.dev_addr = BNO055_I2C_ADDR1;
-    
-    softAssert(bno055_init(&imu.bno055) == BNO055_SUCCESS, "bno055_init failed");
-    softAssert(bno055_set_power_mode(BNO055_POWER_MODE_NORMAL) == BNO055_SUCCESS, "set_power_mode failed");
-    softAssert(bno055_set_operation_mode(BNO055_OPERATION_MODE_NDOF) == BNO055_SUCCESS, "set_operation_mode failed");
-    softAssert(bno055_set_euler_unit(BNO055_EULER_UNIT_DEG) == BNO055_SUCCESS, "set_euler_unit failed");
-    softAssert(bno055_set_gyro_unit(BNO055_GYRO_UNIT_DPS) == BNO055_SUCCESS, "set_gyro_unit failed");
+    restart();
 }
 
 void loopImu(uint32_t ticks) {
-    static uint32_t nextTicks = 0;
-    if (ticks > nextTicks) {
-        nextTicks = ticks + 100;
-        readAndProcess();
-        // publishFieldsIfBelowBandwidth(0, 11);
+    if (int32_t(ticks - due) < 0) return;
+    if (phase == Phase::Reset) {
+        HAL_GPIO_WritePin(resetPort, resetPin, GPIO_PIN_SET);
+        phase = Phase::Boot;
+        due = ticks + 1000;
+        return;
     }
+    if (phase == Phase::Boot) {
+        if (HAL_GPIO_ReadPin(indicatorPort, indicatorPin) != GPIO_PIN_RESET ||
+            bno055_init(&imu.bno055) != BNO055_SUCCESS ||
+            bno055_set_power_mode(BNO055_POWER_MODE_NORMAL) != BNO055_SUCCESS ||
+            bno055_set_operation_mode(BNO055_OPERATION_MODE_NDOF) != BNO055_SUCCESS ||
+            bno055_set_euler_unit(BNO055_EULER_UNIT_DEG) != BNO055_SUCCESS ||
+            bno055_set_gyro_unit(BNO055_GYRO_UNIT_DPS) != BNO055_SUCCESS) {
+            softAssert(false, "IMU configuration failed");
+            restart();
+            return;
+        }
+        phase = Phase::Sample;
+    } else if (!readAndProcess()) {
+        restart();
+        return;
+    }
+    due = HAL_GetTick() + 100;
 }
 
 #endif //ENABLE_IMU_MODULE

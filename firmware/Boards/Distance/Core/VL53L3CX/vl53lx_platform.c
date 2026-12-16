@@ -116,7 +116,7 @@ int _I2CRead(VL53LX_DEV Dev, uint8_t *pdata, uint32_t count) {
 VL53LX_Error VL53LX_WriteMulti(VL53LX_DEV Dev, uint16_t index, uint8_t *pdata, uint32_t count) {
     int status_int;
     VL53LX_Error Status = VL53LX_ERROR_NONE;
-    if (count > sizeof(_I2CBuffer) - 1) {
+    if (count > sizeof(_I2CBuffer) - 2) {
         return VL53LX_ERROR_INVALID_PARAMS;
     }
     _I2CBuffer[0] = index>>8;
@@ -300,8 +300,7 @@ VL53LX_Error VL53LX_GetTickCount(
 
 	VL53LX_Error status  = VL53LX_ERROR_NONE;
 
-	//*ptick_count_ms = timeGetTime();
-	*ptick_count_ms = 0;
+	*ptick_count_ms = HAL_GetTick();
 
 #ifdef VL53LX_LOG_ENABLE
 	trace_print(

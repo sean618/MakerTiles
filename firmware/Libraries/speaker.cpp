@@ -68,14 +68,25 @@ bool setI2sField(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIn
     return true;
 }
 
+static bool setDivider(fp::FieldEntry*, fp::FieldIndex, fp::FieldIndex, uint8_t* data) {
+    // Each callback owns exactly one half of the circular I2S buffer.
+    if (!*data || (I2S_DMA_BUFFER_LENGTH / 2) % *data) return rejectFieldWrite("Invalid audio divider");
+    speakerDrv.frequency16kDivider = *data;
+    return true;
+}
+
 bool setBufferField(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIndex numFields, uint8_t * data) {
     // fpAssert(numFields == NUM_SAMPLES, "");
     volatile uint32_t length = QUEUE_LENGTH(speakerDrv.dataBufferStart, speakerDrv.dataBufferEnd, DATA_BUFFER_SIZE);
 
     if (length + numFields >= DATA_BUFFER_SIZE) {
-    	// TODO: make this return false
-        // speakerDrv.overflows += numFields;
-        // return true;
+        // A paused stream cannot drain. Consume a rejected write so a
+        // subsequent run command can still reach the head of the queue.
+        if (!speakerDrv.run || !speakerDrv.useI2s) {
+            speakerDrv.overflows += numFields;
+            return rejectFieldWrite("Speaker queue full while stopped");
+        }
+        speakerDrv.overflows += numFields;
         return false;
     }
 
@@ -95,7 +106,7 @@ uint8_t * getBufferLevel(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp:
 fp::FieldEntry speakerFields[] = {
     {&speakerDrv.useI2s,               "use_i2s",                   1,                 fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  setI2sField,    NULL,           NULL},
     {&speakerDrv.run,                  "run",                       1,                 fp::FieldDataType::Boolean,   1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  NULL,           NULL,           NULL},
-    {&speakerDrv.frequency16kDivider,  "frequency_16k_divider",     1,                 fp::FieldDataType::Uint,      1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  NULL,           NULL,           NULL},
+    {&speakerDrv.frequency16kDivider,  "frequency_16k_divider",     1,                 fp::FieldDataType::Uint,      1,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  setDivider,     NULL,           NULL},
     {NULL,                             "buffer",                    NUM_SAMPLES,       fp::FieldDataType::Int,       1,  fp::FieldFlags::Settable,             setBufferField, NULL,           NULL},
     {NULL,                             "buffer_level",              1,                 fp::FieldDataType::Uint,      2,  fp::FieldFlags::Gettable,             NULL,           getBufferLevel, NULL},
     {&speakerDrv.underflows,           "underflows",                1,                 fp::FieldDataType::Uint,      8,  fp::FieldFlags::Gettable | fp::FieldFlags::Settable,  NULL,           NULL,           NULL},
@@ -136,7 +147,8 @@ void fillDmaBuffer(bool fillFirstHalfOfDma) {
 
     uint32_t idx = 0;
 
-    while (1) {
+    if (!numRepeatedSamples) return;
+    while (idx < numSamplesToCpy) {
         // Copy each sample 3x - as we repeat each pwm sample 3x to help smooth it out
 
         int16_t val = (speakerDrv.lastVal * 120)/ 128; // Decay to zero
@@ -192,14 +204,12 @@ void fillDmaBuffer(bool fillFirstHalfOfDma) {
             }
         }
 
-        for (uint8_t j=0; j<numRepeatedSamples; j++) {
+        for (uint32_t j = 0; j < numRepeatedSamples && idx < numSamplesToCpy; ++j) {
             buffer[idx] = val;
             speakerDrv.lastVal = val;
             idx++;
         }
-        if (idx >= numSamplesToCpy) {
-            break;
-        }
+
     }
 }
 
@@ -310,10 +320,8 @@ void initSpeaker(
 
 
 
-    startAudioMode(true);
-    // startAudioMode(false);
-    // startDACMode();
     speakerDrv.frequency16kDivider = 2;
+    startAudioMode(true);
     speakerDrv.run = 1;
     speakerDrv.volume = 64;
 }
@@ -326,7 +334,7 @@ void loopSpeaker(uint32_t ticks) {
         if (!levelSent) {
             levelSent = true;
             // Send buffer_level
-            protocolSendFields(4, 1);
+            protocolSendFields(3 + NUM_SAMPLES, 1);
         }
     } else {
         // When it goes back over then clear the sent flag

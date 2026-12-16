@@ -14,6 +14,9 @@ typedef struct sTemperatureSensorDriver {
 } TemperatureSensorDriver;
 
 static TemperatureSensorDriver tempDrv = {};
+static I2C_HandleTypeDef* tmpBus;
+static bool configured;
+static uint32_t nextTicks;
 
 // ================================================ //
 
@@ -30,16 +33,25 @@ const fp::FieldTable temperatureSensorFieldTable = {
 
 
 void initTemperatureSensor(I2C_HandleTypeDef *hi2c) {
-    myAssert(HAL_OK == tmp102Initialize(&tempDrv.dev, hi2c, TMP102_ADD0_GROUND), "");
+    tmpBus = hi2c;
+    configured = false;
+    tempDrv.temperature = NAN;
+    nextTicks = HAL_GetTick();
 }
 
 void loopTemperatureSensor(uint32_t ticks) {
-    static uint32_t nextTicks = 0;
-    if (ticks > nextTicks) {
-        nextTicks = ticks + 10;
-        myAssert(HAL_OK == tmp102UpdateCachedTemperatureRegister(&tempDrv.dev), "");
-        tempDrv.temperature = tmp102GetTemperature(&tempDrv.dev, TMP102_TEMPERATURE_REG);
+    if (int32_t(ticks - nextTicks) < 0) return;
+    if (!configured)
+        configured = tmp102Initialize(&tempDrv.dev, tmpBus, TMP102_ADD0_GROUND) == HAL_OK;
+    if (!configured || tmp102UpdateCachedTemperatureRegister(&tempDrv.dev) != HAL_OK) {
+        configured = false;
+        tempDrv.temperature = NAN;
+        nextTicks = ticks + 1000;
+        softAssert(false, "TMP102 read failed");
+        return;
     }
+    tempDrv.temperature = tmp102GetTemperature(&tempDrv.dev, TMP102_TEMPERATURE_REG);
+    nextTicks = ticks + 10;
 }
 
 #elif defined(ENABLE_HDC1080_MODULE)

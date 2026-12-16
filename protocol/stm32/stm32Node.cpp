@@ -325,24 +325,23 @@ void protocolSendFields(fp::FieldIndex startField, fp::FieldIndex numFields) {
 
 // =======================================//
 
-#ifdef STM32F0
-    extern "C" __weak void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-        if (GPIO_Pin == spiNode.psGpioPin) {
-            protocol_GPIO_EXTI_Rising_Callback();
-        }
-    }
+// The HAL also supplies weak no-op callbacks. Two weak definitions make
+// protocol service depend on object link order. Boards sharing an interrupt
+// provide their own strong dispatchers and opt out in project.h.
+#ifndef BOARD_HANDLES_PS_EXTI
+#if defined(STM32F0) || defined(STM32F1)
+extern "C" void HAL_GPIO_EXTI_Callback(uint16_t pin) {
 #else
-    extern "C" __weak void HAL_GPIO_EXTI_Rising_Callback(uint16_t GPIO_Pin) {
-        if (GPIO_Pin == spiNode.psGpioPin) {
-            protocol_GPIO_EXTI_Rising_Callback();
-        }
-    }
+extern "C" void HAL_GPIO_EXTI_Rising_Callback(uint16_t pin) {
+#endif
+    if (pin == spiNode.psGpioPin) protocol_GPIO_EXTI_Rising_Callback();
+}
 #endif
 
-extern "C" __weak void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim) {
-    if (htim == spiNode.htim) {
-        protocol_TIM_PeriodElapsedCallback();
-    }
+#ifndef BOARD_HANDLES_TIMER_CALLBACK
+extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* timer) {
+    if (timer == spiNode.htim) protocol_TIM_PeriodElapsedCallback();
 }
+#endif
 
 #endif  // USE_SPI_MASTER

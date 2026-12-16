@@ -29,6 +29,14 @@ void assertMessage(const char * msg, size_t msgLen);
 // C++ fp:: types. Only visible to C++ translation units (e.g. board.cpp).
 #include "FieldProtocol/fpCommon.hpp"
 extern const fp::FieldTable assertFieldTable;
+
+// FieldProtocol retries a setter that returns false. Consume permanently
+// invalid writes without applying them, so later requests can still run.
+template<size_t N>
+inline bool rejectFieldWrite(const char (&reason)[N]) {
+    assertMessage(reason, N);
+    return true;
+}
 #endif
 
 #endif

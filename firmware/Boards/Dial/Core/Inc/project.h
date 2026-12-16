@@ -2,6 +2,9 @@
 #ifndef PROJECT_H
 #define PROJECT_H
 
+#define BOARD_HANDLES_PS_EXTI
+#define BOARD_HANDLES_TIMER_CALLBACK
+
 #include "stm32c011xx.h" // GPIO defs
 #include "stm32c0xx_hal.h" // Get tick, delay
 #include "stm32c0xx_hal_tim.h"

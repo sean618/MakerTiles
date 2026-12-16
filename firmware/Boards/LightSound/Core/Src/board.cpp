@@ -31,12 +31,11 @@ fp::BoardInfo boardInfo = {
 };
 extern "C" void boardInit() {
     initMicrophone(&htim1, &hadc1);
-//    initLightSensor(&hi2c1);
+    initLightSensor(&hi2c1);
 	protocolInit(fieldTables, sizeof(fieldTables)/sizeof(fp::FieldTable *), &boardInfo, &hspi1, 1, GPIOA, GPIO_PIN_6, &htim3, GPIO_PIN_1);
 }
 
 extern "C" void boardLoop() {    
-//    loopLedStrip(HAL_GetTick());
-//    loopLightSensor(HAL_GetTick());
+    loopLightSensor(HAL_GetTick());
 }
 

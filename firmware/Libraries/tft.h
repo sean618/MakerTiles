@@ -47,9 +47,9 @@ void initTft(GPIO_TypeDef* csGpioSection, uint16_t csGpioPin, GPIO_TypeDef* dcGp
 
 void tftSetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
 void tftWriteDataBlocking(uint8_t* buff, uint16_t buff_size);
-void tftWriteDataDma(uint8_t* buff, uint16_t buff_size);
+bool tftWriteDataDma(uint8_t* buff, uint16_t buff_size);
 void finishDmaWrite();
-void waitForDma(void);
+bool waitForDma(void);
 bool dmaBusy();
 void tftInvertColors(bool invert);
 void tftSetRotation(uint8_t m);

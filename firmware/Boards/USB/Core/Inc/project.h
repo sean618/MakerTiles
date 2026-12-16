@@ -8,6 +8,12 @@
 
 #define USE_SPI_MASTER
 
+// v0.10 PA9 controls the shared rail. Set to 1 only for a USB-only stack.
+// No automatic source detection is wired to this MCU.
+#ifndef USB_SUPPLIES_STACK
+#define USB_SUPPLIES_STACK 0
+#endif
+
 #define MAX_USB_TX_PACKETS 10
 #define MAX_USB_RX_PACKETS 10
 

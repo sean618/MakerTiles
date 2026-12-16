@@ -37,7 +37,7 @@ extern "C" void boardInit() {
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2,  GPIO_PIN_SET);
 
     initialiseScreen(
-        NULL, NULL, // Power
+        nullptr, 0, // Power
         GPIOA, GPIO_PIN_11, // CS
         GPIOA, GPIO_PIN_12,// DC
         GPIOB, GPIO_PIN_0, // Reset

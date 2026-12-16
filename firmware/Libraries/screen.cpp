@@ -1,6 +1,7 @@
 /* Copyright (c) 2024 Sean Bremner */
 
 #include "screen.h"
+#include "microbus/src/util.hpp"
 #ifdef ENABLE_SCREEN_MODULE
 
 // Half Duplex master SPI - 8 bits motorola MSB first
@@ -26,7 +27,7 @@
 #define NUM_CHARACTERS 64
 // #define COMMAND_BUFFER_LENGTH 32 // 32 bit words
 
-#define DATA_BUFFER_BYTES 2300
+#define DATA_BUFFER_BYTES SCREEN_COMMAND_BUFFER_BYTES
 
 // typedef struct {
 //     uint8_t command;
@@ -109,7 +110,7 @@ typedef struct {
 tScreenBoardDriver screen = {};
 
 // __attribute__ ((section(".dmadata")))
-uint8_t screenDmaBuffer[DMA_BUFFER_SIZE_BYTES];
+alignas(uint16_t) uint8_t screenDmaBuffer[DMA_BUFFER_SIZE_BYTES];
 
 #define SET_PIXEL_WINDOW_COMMAND 0x1
 #define START_STREAM_PIXELS_COMMAND 0x2
@@ -118,11 +119,22 @@ uint8_t screenDmaBuffer[DMA_BUFFER_SIZE_BYTES];
 #define DRAW_TEXT_COMMAND 0x5
 #define CHANGE_RESOLUTION_SCALING 0x6
 #define STOP_STREAM_PIXELS_COMMAND 0x7
+#define INVERT_COMMAND 0x8
+#define ROTATE_COMMAND 0x9
 
 // ============================================ //
 
 
 // TODO: speed up by calculating before dma finished
+
+// A failed row may leave a partially consumed command. Discard the queue
+// as one operation relative to the protocol ISR before accepting a new stream.
+static void discardScreenCommands() {
+    microbus::detail::InterruptGuard guard;
+    screen.pixelStream = {};
+    screen.resolutionScaling = screen.newResolutionScaling;
+    screen.dataBuffer.start = screen.dataBuffer.end;
+}
 
 void drawText(uint16_t startX, uint16_t startY, char* str, uint16_t numChar, uint8_t textSize, uint16_t textColour, uint16_t backgroundColour) {
     // FontDef font = Font_11x18;
@@ -181,8 +193,7 @@ void drawText(uint16_t startX, uint16_t startY, char* str, uint16_t numChar, uin
         ((uint16_t *)screenDmaBuffer)[z] = littleEndianBGColour;
     }
     for (uint8_t i=0; i<textSize; i++) {
-        tftWriteDataDma(screenDmaBuffer, 2*width);
-        waitForDma();
+        if (!tftWriteDataDma(screenDmaBuffer, 2*width)) return discardScreenCommands();
     }
 
     char * tmpStr = str;
@@ -219,8 +230,7 @@ void drawText(uint16_t startX, uint16_t startY, char* str, uint16_t numChar, uin
 
             // Write row (multiples times if the text size is > 1)
             for (uint8_t i=0; i<textSize; i++) {
-                tftWriteDataDma(screenDmaBuffer, 2*width);
-                waitForDma();
+                if (!tftWriteDataDma(screenDmaBuffer, 2*width)) return discardScreenCommands();
             }
         }
         tmpStr += lengths[l] + 1;
@@ -259,10 +269,8 @@ void drawRectangle(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint
     }
     tftSetAddressWindow(x, y, x+width-1, y+height-1);
     for (uint16_t i=0; i<height; i++) {
-        tftWriteDataDma(screenDmaBuffer, 2*width);
-        waitForDma();
+        if (!tftWriteDataDma(screenDmaBuffer, 2*width)) return discardScreenCommands();
     }
-    waitForDma();
     finishDmaWrite();
 }
 
@@ -311,8 +319,8 @@ void streamPixels(uint16_t numNewPixels) {
         uint8_t * dma = &screenDmaBuffer[stream->rowPixelIndex * scaling * 2];
 
         // Need to duplicate each pixel to make row
-        myAssert(numToCopy <= SCREEN_WIDTH/2, "");
-        uint16_t tmpPixels[SCREEN_WIDTH/2]; // TODO: quite a lot for the stack
+        if (numToCopy > MAX_PACKET_PIXELS) return discardScreenCommands();
+        uint16_t tmpPixels[MAX_PACKET_PIXELS];
         popBuffer(&screen.dataBuffer, (uint8_t *) tmpPixels, numToCopy*2);
         uint16_t * pixels = tmpPixels;
         
@@ -338,10 +346,8 @@ void streamPixels(uint16_t numNewPixels) {
         // Write the row
         if (stream->rowPixelIndex == w->width) {
             stream->rowPixelIndex = 0;
-            waitForDma();
             for (uint8_t i=0; i<scaling; i++) {
-                tftWriteDataDma(screenDmaBuffer, 2 * w->width * scaling);
-                waitForDma();
+                if (!tftWriteDataDma(screenDmaBuffer, 2 * w->width * scaling)) return discardScreenCommands();
             }
         }
     }
@@ -354,10 +360,7 @@ void processActions() {
     if (bufferLength(&screen.dataBuffer) == 0) {
         return;
     }
-    myAssert(!dmaBusy(), "Always wait for DMA to finish");
-    while (dmaBusy()) {
-    	;
-    }
+    if (!waitForDma()) return discardScreenCommands();
 
     uint8_t header[2] = {};
     popBuffer(&screen.dataBuffer, header, 2);
@@ -401,6 +404,11 @@ void processActions() {
         popBuffer(&screen.dataBuffer, (uint8_t *) text, action.numChar);
         drawText(action.x, action.y, text, action.numChar, action.size, action.colour, action.backgroundColour);
 
+    } else if (command == INVERT_COMMAND || command == ROTATE_COMMAND) {
+        uint8_t value;
+        popBuffer(&screen.dataBuffer, &value, 1);
+        if (command == INVERT_COMMAND) tftInvertColors(!value);
+        else tftSetRotation(value);
     } else if (command == CHANGE_RESOLUTION_SCALING) {
         myAssert(length == sizeof(screen.resolutionScaling), "length doesn't match");
         popBuffer(&screen.dataBuffer, (uint8_t *) &screen.resolutionScaling, length);
@@ -442,10 +450,9 @@ bool storeCommand(uint8_t command, uint8_t * data, uint8_t dataLength) {
 // ========================================= //
 
 bool setResolutionScaling(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIndex numFields, uint8_t * data) {
-    if (*data > 0 && *data <= SCREEN_HEIGHT) {
-        screen.newResolutionScaling = *data;
-        return storeCommand(CHANGE_RESOLUTION_SCALING, &screen.newResolutionScaling, sizeof(screen.newResolutionScaling));
-    }
+    if (!*data || *data > SCREEN_HEIGHT) return rejectFieldWrite("Invalid screen scale");
+    if (!storeCommand(CHANGE_RESOLUTION_SCALING, data, 1)) return false;
+    screen.newResolutionScaling = *data;
     return true;
 }
 
@@ -497,17 +504,8 @@ bool setStartPixelStreaming(fp::FieldEntry * field, fp::FieldIndex fieldOffset, 
         w->width = 0;
         w->height = 0;
     }
-    // Store a set window command if the window parameters have changed then
-    static tPixelWindow lastWindow = {};
-    if ((screen.newPixelWindow.x      != lastWindow.x) ||
-        (screen.newPixelWindow.y      != lastWindow.y) ||
-        (screen.newPixelWindow.width  != lastWindow.width) ||
-        (screen.newPixelWindow.height != lastWindow.height)) {
-        if (storeCommand(SET_PIXEL_WINDOW_COMMAND, (uint8_t *) w, sizeof(tPixelWindow)) == false) {
-            return false;
-        }
-        lastWindow = *w;
-    }
+    // Queue the window even after an aborted stream discarded pending commands.
+    if (!storeCommand(SET_PIXEL_WINDOW_COMMAND, (uint8_t*)w, sizeof(*w))) return false;
     return storeCommand(START_STREAM_PIXELS_COMMAND, 0, 0);
 }
 
@@ -525,12 +523,14 @@ bool setTextSize(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIn
 }
 
 bool setInvertColours(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIndex numFields, uint8_t * data) {
-    tftInvertColors(!(data[0]));
+    if (!storeCommand(INVERT_COMMAND, data, 1)) return false;
+    screen.invertColours = *data;
     return true;
 }
 
 bool setRotation(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIndex numFields, uint8_t * data) {
-    tftSetRotation(data[0]);
+    if (!storeCommand(ROTATE_COMMAND, data, 1)) return false;
+    screen.rotation = *data;
     return true;
 }
 // void setBacklightField(fp::FieldEntry * field, fp::FieldIndex fieldOffset, fp::FieldIndex numFields, uint8_t * data) {

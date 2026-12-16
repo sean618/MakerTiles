@@ -49,7 +49,7 @@ extern "C" void boardInit() {
 }
 
 extern "C" void boardLoop() {    
-   loopDCMotors(HAL_GetTick());
+   loopDCMotors(HAL_GetTick(), HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_4) == GPIO_PIN_RESET);
 }
 
 extern "C" void HAL_GPIO_EXTI_Rising_Callback(uint16_t GPIO_Pin) {

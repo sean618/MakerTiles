@@ -14,6 +14,7 @@
 typedef struct {
     GPIO_TypeDef * gpioSection[NUM_BUTTONS];
     uint16_t gpioPin[NUM_BUTTONS];
+    uint8_t transitionSamples[NUM_BUTTONS];
     uint8_t pressed[NUM_BUTTONS];
     uint32_t pressedCount[NUM_BUTTONS];
     bool pulledUp;
@@ -44,29 +45,18 @@ const fp::FieldTable buttonFieldTable = {
 
 #define DEBOUNCE_MSEC 10
 
-static uint8_t getDebouncedButtonPressed(uint16_t * count, uint8_t rawPressed) {
-    // Increment time "count"
-    (*count)++;
-    // If the button is no longer set - reset the count
-    if (!rawPressed) {
-        *count = 0;
-    }
-    // If the count has remained stable for enough time register it as set
-    if (*count >= DEBOUNCE_MSEC) {
-        return 1;
-    }
-    return 0;
-}
-
 static void checkButtons() {
-    static uint16_t count[NUM_BUTTONS] = {};
-    for (uint8_t i=0; i<NUM_BUTTONS; i++) {
-        GPIO_PinState readValue = HAL_GPIO_ReadPin(buttonsDrv.gpioSection[i], buttonsDrv.gpioPin[i]);
-        uint8_t pressed = getDebouncedButtonPressed(&count[i], (readValue == (buttonsDrv.pulledUp ? GPIO_PIN_RESET : GPIO_PIN_SET)));
-        if (pressed && !buttonsDrv.pressed[i]) {
-            buttonsDrv.pressedCount[i]++;
+    for (unsigned i = 0; i < NUM_BUTTONS; ++i) {
+        const auto level = HAL_GPIO_ReadPin(buttonsDrv.gpioSection[i], buttonsDrv.gpioPin[i]);
+        const bool pressed = level == (buttonsDrv.pulledUp ? GPIO_PIN_RESET : GPIO_PIN_SET);
+        auto& samples = buttonsDrv.transitionSamples[i];
+        if (pressed == buttonsDrv.pressed[i]) {
+            samples = 0;
+        } else if (++samples == DEBOUNCE_MSEC) {
+            samples = 0;
+            buttonsDrv.pressed[i] = pressed;
+            if (pressed) ++buttonsDrv.pressedCount[i];
         }
-        buttonsDrv.pressed[i] = pressed;
     }
 }
 
@@ -86,6 +76,7 @@ void button_TIM_PeriodElapsedCallback() {
 // }
 
 void initButton(TIM_HandleTypeDef * tim, GPIO_TypeDef* buttonGpioSections[], uint16_t buttonGpioPins[], bool pulledUp) {
+    buttonsDrv = {};
     buttonsDrv.tim = tim;
     for (uint8_t i=0; i<NUM_BUTTONS; i++) {
         buttonsDrv.gpioPin[i] = buttonGpioPins[i];

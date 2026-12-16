@@ -44,7 +44,7 @@ static HAL_StatusTypeDef setRegisterPointer(tmp102_device* dev, TMP102REG reg)
 	{
 		register_pointer = reg;
 		dev->state = TMP102_WRITE;
-		ret = HAL_I2C_Master_Transmit(dev->com.handle, dev->com.address, &register_pointer, 1, HAL_MAX_DELAY);
+		ret = HAL_I2C_Master_Transmit(dev->com.handle, dev->com.address, &register_pointer, 1, 10U);
 		dev->state = TMP102_READY;
 		if(ret != HAL_OK)
 		{
@@ -88,7 +88,7 @@ static HAL_StatusTypeDef receiveRegisterValue(tmp102_device* dev, uint8_t* buffe
 {
 	HAL_StatusTypeDef ret = HAL_OK;
 	dev->state = TMP102_READ;
-	ret = HAL_I2C_Master_Receive(dev->com.handle, dev->com.address, buffer, 2, HAL_MAX_DELAY);
+	ret = HAL_I2C_Master_Receive(dev->com.handle, dev->com.address, buffer, 2, 10U);
 	dev->state = TMP102_READY;
 	if(ret != HAL_OK)
 	{
@@ -154,7 +154,7 @@ static HAL_StatusTypeDef writeRegister(tmp102_device* dev, TMP102REG reg, int16_
 
 	uint8_t buffer[3] = {reg, value >> 8, value};
 	dev->state = TMP102_WRITE;
-	ret = HAL_I2C_Master_Transmit(dev->com.handle, dev->com.address, buffer, 3, HAL_MAX_DELAY);
+	ret = HAL_I2C_Master_Transmit(dev->com.handle, dev->com.address, buffer, 3, 10U);
 	dev->state = TMP102_READY;
 	if(ret != HAL_OK)
 	{
@@ -503,7 +503,7 @@ HAL_StatusTypeDef tmp102WriteConfigurationRegister(tmp102_device* dev, struct_co
 	}
 	uint8_t buffer[3] = {TMP102_CONFIGURATION_REG, 0x00, 0x00};
 	setConfigurationRegBuffer(status, buffer);
-	ret = HAL_I2C_Master_Transmit(dev->com.handle, dev->com.address, buffer, 3, HAL_MAX_DELAY);
+	ret = HAL_I2C_Master_Transmit(dev->com.handle, dev->com.address, buffer, 3, 10U);
 	if(ret != HAL_OK)
 	{
 	  return ret;
