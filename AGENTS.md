@@ -9,7 +9,7 @@ Sean wants changes designed around the existing system. Optimise for clear respo
 1. Read a comparable end-to-end implementation before writing code. For firmware, follow startup, board setup, the device library, protocol integration and tests. Check the actual target MCU, PCB revision, pin assignments and memory limits.
 2. Identify who owns each piece of state, who calls it and when, including interrupts. Trace one successful transaction and a failure or reset. For a new feature, explain where it fits and why before substantial edits.
 3. Look for an existing driver, protocol mechanism or test harness. If it almost fits, identify the precise mismatch. Consider extracting the reusable part before adding another implementation. Explain significant departures and the evidence behind them.
-4. Check repository boundaries with `git rev-parse --show-toplevel` and `git remote -v`. The standalone historical Microbus repository is at `~/Documents/PiPieces/microbus` on Sean's machine. The active C++ copy here is under `protocol/microbus`. Check both when investigating past design decisions.
+4. Check repository boundaries with `git rev-parse --show-toplevel` and `git remote -v`. The standalone historical Microbus repository is at `~/Documents/MakerTiles/Archive/PiPieces/microbus` on Sean's machine. The active C++ copy here is under `protocol/microbus`. Check both when investigating past design decisions.
 
 ## Repository layout and documentation
 
