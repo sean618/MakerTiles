@@ -164,8 +164,10 @@ class UIBoard:
             raise ValueError(f"{name} is not a scalar")
         done = threading.Event()
         start = time.monotonic()
-        self._board_manager.send_get_fields_request(self._board.id, field.start_field, 1, done)
+        request = self._board_manager.send_get_fields_request(self._board.id, field.start_field, 1, done)
         if not done.wait(max(0, start + timeout - time.monotonic())):
+            if request is not None:
+                self._board_manager.tx.cancel_read(request)
             raise TimeoutError(f"{name} timed out")
         value, when = field.samples.get(0, (None, -1))
         if when < start:

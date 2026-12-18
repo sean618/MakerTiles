@@ -63,7 +63,7 @@ class BoardManager:
         self.tx.send_request(dst_node, field_protocol.Command.GET_FIELD_INFO, field_index, 1, response_event)
 
     def send_get_fields_request(self, dst_node : int, field_index : int, num_fields : int, response_event=None):
-        self.tx.send_request(dst_node, field_protocol.Command.GET_FIELDS, field_index, num_fields, response_event)
+        return self.tx.send_request(dst_node, field_protocol.Command.GET_FIELDS, field_index, num_fields, response_event)
 
     def send_set_fields_request(self, dst_node : int, field_index : int, num_fields : int, data : bytes, response_event=None):
         self.tx.send_request(dst_node, field_protocol.Command.SENDING_FIELDS, field_index, num_fields, response_event, data)
@@ -156,11 +156,12 @@ class BoardManager:
                 if not field.gettable or field.streaming:
                     continue
                 event = threading.Event()
-                request_events[node_id, field_idx] = event
-                self.send_get_fields_request(node_id, field.start_field, field.span, event)
-        for (node_id, field_idx), event in request_events.items():
-            response_received = event.wait(1.0)
-            if not response_received:
+                request = self.send_get_fields_request(node_id, field.start_field, field.span, event)
+                request_events[node_id, field_idx] = event, request
+        for (node_id, field_idx), (event, request) in request_events.items():
+            if not event.wait(1.0):
+                if request is not None:
+                    self.tx.cancel_read(request)
                 self.logger.error(f"Failed to get field data: {node_id}, field {field_idx}")
 
     def update_connected_tiles(self):
@@ -247,6 +248,8 @@ class BoardManager:
         if wait_time > 0.0:
             response_received = response_event.wait(wait_time)
             if not response_received:
+                if request is not None:
+                    self.tx.cancel_read(request)
                 tmp_board = self.tiles[dst_node]
                 field = tmp_board.get_field_from_flat_index(field_index)
                 self.logger.error("%s:%s - Get fields timed-out!", tmp_board.name, field.name)

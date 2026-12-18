@@ -27,7 +27,10 @@ class TxManager:
         self._cond = threading.Condition()
 
         self._pending = collections.deque()        # requests waiting to be sent
-        self._free_ids = list(range(1, max_requests + 1))  # unused request ids
+        # The in-flight limit is independent of the 8-bit wire ID space.
+        # Zero belongs to unsolicited publications. Rotate timed-out IDs behind
+        # the rest so an old reply cannot complete the very next read.
+        self._free_ids = collections.deque(range(1, 256))
         self._outstanding = {}                     # id -> request awaiting a response
 
         # Flow-control credits. Seeded with 1 so the very first request (asking
@@ -44,13 +47,14 @@ class TxManager:
     ################ Shared-state helpers (call while holding self._cond) #######
 
     def _can_send(self) -> bool:
-        return bool(self._pending) and self._credits > 0 and bool(self._free_ids)
+        return (bool(self._pending) and self._credits > 0 and bool(self._free_ids)
+                and len(self._outstanding) < self._max_requests)
 
     def _reserve(self) -> field_protocol.Request:
         """Pop one request, spend a credit and an id, record it as outstanding."""
         request = self._pending.popleft()
         self._credits -= 1
-        request.id = self._free_ids.pop()
+        request.id = self._free_ids.popleft()
         field_protocol.set_id_in_packet(request.packet, request.id)
         self._outstanding[request.id] = request
         # A producer may be blocked waiting for room in _pending.
@@ -89,14 +93,22 @@ class TxManager:
         with self._cond:
             return self._outstanding.get(id)
 
-    def return_id(self, id: int) -> None:
+    def finish(self, request):
         with self._cond:
-            # pop (not del) so a stray double-return can't raise; remove from the
-            # outstanding map before recycling the id so it can't be handed out
-            # and re-inserted before we've cleaned up.
-            if self._outstanding.pop(id, None) is not None:
-                self._free_ids.append(id)
+            if self._outstanding.get(request.id) is request:
+                del self._outstanding[request.id]
+                self._free_ids.appendleft(request.id)
                 self._cond.notify_all()
+
+    def cancel_read(self, request):
+        """Release a timed-out read slot. Only the device returns wire credits."""
+        with self._cond:
+            if request in self._pending:
+                self._pending.remove(request)
+            elif self._outstanding.get(request.id) is request:
+                del self._outstanding[request.id]
+                self._free_ids.append(request.id)
+            self._cond.notify_all()
 
     ################ Internal Tx thread ########################################
 
@@ -119,7 +131,7 @@ class TxManager:
                 self.logger.debug("Tx: %s", field_protocol.request_to_string(request))
             if request.command == field_protocol.Command.SENDING_FIELDS:
                 # A "set" has no data response, so retire it as soon as it's on the wire.
-                self.return_id(request.id)
+                self.finish(request)
                 if request.response_event is not None:
                     request.response_event.set()
 
@@ -171,3 +183,4 @@ class TxManager:
                 return
             self._pending.append(request)
             self._cond.notify_all()
+            return request

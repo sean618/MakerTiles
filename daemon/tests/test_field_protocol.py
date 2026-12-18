@@ -227,3 +227,49 @@ def test_partial_discovery_retries_before_publishing_and_skips_unreadable_fields
     assert manager.ui_tiles.sensor.online
     assert manager.send_get_fields_request.call_count == 1
     assert manager.send_get_fields_request.call_args.args[:3] == (3, 0, 1)
+
+
+def test_timed_out_reads_do_not_exhaust_slots_or_complete_new_reads():
+    from makertiles import board_manager
+    from threading import Event
+
+    manager = board_manager.BoardManager(Mock(), max_requests=1)
+    tx = manager.tx
+    tx.set_credits(2, 1)
+    manager.update_field_data_from_packet = Mock()
+
+    def reserve():
+        event = Event()
+        request = manager.send_get_fields_request(7, 0, 1, event)
+        with tx._cond:
+            assert tx._can_send()
+            assert tx._reserve() is request
+        return request
+
+    def reply(request_id):
+        packet = bytearray(fp.RESP_DATA_START + 1)
+        packet[fp.RESP_SRC_NODE] = 7
+        packet[fp.RESP_REQUEST_ID] = request_id
+        packet[fp.RESP_COMMAND] = fp.Command.SENDING_FIELDS.value
+        packet[fp.RESP_NUM_FIELDS] = (1).to_bytes(2, 'little')
+        manager.rx._process_rx_packet(packet)
+
+    for _ in range(8):
+        expired = reserve()
+        tx.cancel_read(expired)
+        assert tx._credits == 0
+        tx.return_credits(0, 1)
+    current = reserve()
+    assert current.id != expired.id
+    reply(expired.id)
+    assert not current.response_event.is_set()
+    manager.update_field_data_from_packet.assert_not_called()
+    reply(current.id)
+    assert current.response_event.is_set()
+    assert not tx._outstanding
+    reply(0)  # Unsolicited publication.
+    assert manager.update_field_data_from_packet.call_count == 2
+
+    queued = manager.send_get_fields_request(7, 0, 1, Event())
+    tx.cancel_read(queued)
+    assert not tx._pending

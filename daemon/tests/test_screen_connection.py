@@ -45,20 +45,21 @@ def test_text_after_reconnect_without_cached_values():
     assert sent == [(1, 6, 70, 0)]
 
 
-def test_drain_requires_fresh_empty_reply():
+@pytest.mark.parametrize('options, capacity', [({}, 2048), ({'capacity': 2300}, 2300)])
+def test_drain_requires_fresh_empty_reply(options, capacity):
     from makertiles.ui import UIBoard
 
     field = SimpleNamespace(name='cmd_space_remaining', span=1, start_field=10,
-                            samples={0: (2300, 0)})
+                            samples={0: (capacity, 0)})
     tile = SimpleNamespace(id=2, name='screen', online=True, fields={10: field})
     manager = SimpleNamespace(send_get_fields_request=lambda *args: args[-1].set())
     screen = UIBoard(manager, None, tile)
     with pytest.raises(ConnectionError):
-        screen.wait_for_commands()
+        screen.wait_for_commands(**options)
     manager.send_get_fields_request = lambda *args: None
     with pytest.raises(TimeoutError):
         screen.read_fresh('cmd_space_remaining', timeout=0)
-    replies = [2000, 2300]
+    replies = [2000, capacity]
 
     def respond(node, index, count, event):
         assert (node, index, count) == (2, 10, 1)
@@ -66,5 +67,5 @@ def test_drain_requires_fresh_empty_reply():
         event.set()
 
     manager.send_get_fields_request = respond
-    screen.wait_for_commands()
+    screen.wait_for_commands(**options)
     assert not replies

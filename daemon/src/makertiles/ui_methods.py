@@ -84,9 +84,10 @@ def draw_text(self, x, y, text, size, colour, background_colour):
     self._logger.info("Draw text finished")
 
 
-def wait_for_commands(self, timeout=2.0):
+def wait_for_commands(self, timeout=2.0, *, capacity=2048):
     """Wait for a fresh empty-queue reply. This does not measure LCD scanout."""
-    capacity = 2300  # DATA_BUFFER_BYTES in firmware/Libraries/screen.cpp
+    # SCREEN_COMMAND_BUFFER_BYTES in Boards/Screen/Core/Inc/project.h.
+    # Older firmware with a different buffer can pass its capacity explicitly.
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if self.read_fresh("cmd_space_remaining", deadline - time.monotonic()) == capacity:

@@ -64,7 +64,14 @@ class RxManager:
             matching_request = self.tx_manager.get_matching_request(request_id)
 
             if command == field_protocol.Command.SENDING_FIELDS:
+                # Ignore replies to cancelled reads, but accept device publications (ID 0).
+                if request_id and matching_request is None:
+                    return
                 if matching_request is not None:
+                    if (matching_request.command != field_protocol.Command.GET_FIELDS
+                            or matching_request.dst_node != src_node
+                            or matching_request.field_index != field_index):
+                        return
                     if num_fields > matching_request.num_fields:
                         self.logger.warning("Received num_fields %d exceeds stored value %d (request %d)",
                                             num_fields, matching_request.num_fields, request_id)
@@ -72,9 +79,10 @@ class RxManager:
                 self.board_manager.update_field_data_from_packet(src_node, field_index, num_fields, data)
 
                 if matching_request is not None:
-                    matching_request.num_fields = matching_request.num_fields - num_fields
+                    matching_request.field_index += num_fields
+                    matching_request.num_fields -= num_fields
                     if matching_request.num_fields == 0:
-                        self.tx_manager.return_id(matching_request.id)
+                        self.tx_manager.finish(matching_request)
                         if matching_request.response_event is not None:
                             matching_request.response_event.set()
 
@@ -123,7 +131,7 @@ class RxManager:
                     return
 
                 if matching_request is not None:
-                    self.tx_manager.return_id(matching_request.id)
+                    self.tx_manager.finish(matching_request)
                     if matching_request.response_event is not None:
                         # self.logger.info("Rx event set")
                         matching_request.response_event.set()
