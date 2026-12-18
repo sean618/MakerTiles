@@ -33,6 +33,23 @@ private:
 
 }  // namespace microbus::detail
 
+#elif defined(ESP_PLATFORM) && defined(__riscv)
+namespace microbus::detail {
+// Single-core C3. Restore MIE only if it was enabled on entry, including
+// nesting inside the packet-start interrupt. Never block inside the guard.
+class InterruptGuard {
+    unsigned saved_;
+public:
+    InterruptGuard() noexcept {
+        asm volatile("csrrci %0, mstatus, 8" : "=r"(saved_) :: "memory");
+    }
+    ~InterruptGuard() noexcept {
+        if (saved_ & 8) asm volatile("csrsi mstatus, 8" ::: "memory");
+    }
+    InterruptGuard(const InterruptGuard&) = delete;
+    InterruptGuard& operator=(const InterruptGuard&) = delete;
+};
+}
 #else
 
 namespace microbus::detail {

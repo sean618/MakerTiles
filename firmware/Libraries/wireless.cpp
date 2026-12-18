@@ -28,7 +28,7 @@ void WirelessFields::produce(Message& msg) {
 } // namespace microbus::wireless
 #endif
 
-#ifdef ENABLE_WIRELESS_MODULE
+#if defined(ENABLE_WIRELESS_MODULE) && !defined(WIRELESS_ESP)
 #include "stm32/stm32Wireless.h"
 
 namespace {

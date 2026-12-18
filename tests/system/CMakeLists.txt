@@ -47,3 +47,27 @@ set_tests_properties(system_wireless PROPERTIES TIMEOUT 60 LABELS "system")
 target_include_directories(system_tests PRIVATE
     ${REPO_ROOT}/firmware/Boards/Wireless/Core
     ${REPO_ROOT}/firmware/Boards/Wireless/Core/Inc)
+
+# The Wi-Fi bridge instantiates different packet sizes and buffer pools.
+# Keep these aliases out of the nRF24 test executable.
+add_executable(wireless_esp_tests wirelessEsp.cpp
+    ${REPO_ROOT}/firmware/Libraries/wireless.cpp
+    ${REPO_ROOT}/protocol/microbus/src/microbus.cpp)
+target_compile_definitions(wireless_esp_tests PRIVATE TEST_WIRELESS)
+target_include_directories(wireless_esp_tests PRIVATE
+    ${REPO_ROOT}/protocol ${REPO_ROOT}/firmware
+    ${REPO_ROOT}/firmware/Boards/wireless-esp/include)
+target_compile_options(wireless_esp_tests PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+add_test(NAME system_wireless_esp COMMAND wireless_esp_tests)
+set_tests_properties(system_wireless_esp PROPERTIES TIMEOUT 30 LABELS "system")
+
+add_executable(wireless_esp_fast_tests wirelessEspFast.cpp
+    ${REPO_ROOT}/firmware/Libraries/wireless.cpp
+    ${REPO_ROOT}/protocol/microbus/src/microbus.cpp)
+target_compile_definitions(wireless_esp_fast_tests PRIVATE TEST_WIRELESS)
+target_include_directories(wireless_esp_fast_tests PRIVATE
+    ${REPO_ROOT}/protocol ${REPO_ROOT}/firmware
+    ${REPO_ROOT}/firmware/Boards/wireless-esp-fast/include)
+target_compile_options(wireless_esp_fast_tests PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+add_test(NAME system_wireless_esp_fast COMMAND wireless_esp_fast_tests)
+set_tests_properties(system_wireless_esp_fast PROPERTIES TIMEOUT 30 LABELS "system")

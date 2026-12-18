@@ -14,6 +14,11 @@ namespace microbus::wireless {
 constexpr NodeId control = kInvalidNode;
 constexpr bool valid(NodeId id) { return id > 0 && id < kMaxNodes; }
 
+// Shared-pool links reserve without a destination. Transports with
+// per-peer flow control overload this operation in their own namespace.
+template<class Link>
+uint8_t* reserveFor(Link& link, NodeId) { return link.allocateTxPacket(); }
+
 struct Message {
     uint8_t bytes[kMaxDataSize]{};
     uint16_t size = 0;
@@ -43,7 +48,7 @@ struct Message {
     template <typename F, typename Link>
     bool sendFragment(Link& link, NodeId peer) {
         static_assert(F::capacity >= 13 && kMaxDataSize <= 255);
-        auto* out = link.allocateTxPacket();
+        auto* out = reserveFor(link, peer);
         if (!out) return false;
         const auto n = std::min<uint16_t>(F::capacity - 2, size - offset);
         out[0] = static_cast<uint8_t>(offset);
@@ -71,7 +76,7 @@ struct Change {
     }
     template <typename Link>
     bool send(Link& link, NodeId peer) const {
-        auto* out = link.allocateTxPacket();
+        auto* out = reserveFor(link, peer);
         if (!out) return false;
         writeNewNodeEntry(out, {uid, id});
         std::memcpy(out + 9, &generation, 4);
@@ -119,6 +124,15 @@ struct DefaultBuffers {
     static constexpr int radioMasterRx = 12, radioMasterTx = 20;
 };
 
+// The Wi-Fi bridge exchanges complete messages over independent UDP
+// windows. Both transports share route binding and the wired endpoints.
+template<typename F, typename Buffers>
+struct RadioLinks {
+    using Remote = Node<Buffers::radioNodeRx, Buffers::radioNodeTx, F>;
+    template<unsigned N>
+    using Host = Master<Buffers::radioMasterRx, F, Buffers::radioMasterTx, N + 1>;
+};
+
 template <typename F = RadioFrame, typename Buffers = DefaultBuffers>
 class Agent {
     static_assert(!compactRadio<F> || Buffers::routes < compact::controlRoute);
@@ -135,7 +149,7 @@ class Agent {
 public:
     MemberTable<slots> members;
     Master<Buffers::wiredRx, Packet, Buffers::wiredMasterTx, slots> wired;
-    Node<Buffers::radioNodeRx, Buffers::radioNodeTx, F> radio;
+    typename RadioLinks<F, Buffers>::Remote radio;
     AgentSlot<F> slot;
 
     void init(uint64_t uid, uint8_t wiredSlots = 1, bool localEndpoint = false) {
@@ -321,7 +335,7 @@ class Controller {
 public:
     MemberTable<MaxAgents + 1> members;
     Node<Buffers::wiredRx, Buffers::wiredNodeTx> wired;
-    Master<Buffers::radioMasterRx, F, Buffers::radioMasterTx, MaxAgents + 1> radio;
+    typename RadioLinks<F, Buffers>::template Host<MaxAgents> radio;
     ControllerSlot<F> slot;
 
     void init(uint64_t uid) {

@@ -78,10 +78,16 @@ private:
     uint32_t nextRadioUs_ = 0;
 public:
     WirelessBoard() : probe_{} {}
+#if __cplusplus < 202002L
+    // ESP32 Arduino 2.x uses GCC 8. The constrained default destructor below
+    // keeps the STM32 build trivially destructible with no atexit registration.
+    ~WirelessBoard() { select(Role::Listening, 0); }
+#else
     ~WirelessBoard() requires (!std::is_trivially_destructible_v<AgentType>) {
         select(Role::Listening, 0);
     }
     ~WirelessBoard() = default;
+#endif
     WirelessBoard(const WirelessBoard&) = delete;
     WirelessBoard& operator=(const WirelessBoard&) = delete;
     Role role() const { return role_; }

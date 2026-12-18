@@ -27,7 +27,7 @@ using BoardFrame = Board::FrameType;
 } // namespace microbus::wireless
 #endif
 
-#ifdef ENABLE_WIRELESS_MODULE
+#if defined(ENABLE_WIRELESS_MODULE) && !defined(WIRELESS_ESP)
 #include "nrf24.h"
 struct WirelessBusConfig;
 

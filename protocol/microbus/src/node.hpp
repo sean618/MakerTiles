@@ -91,6 +91,11 @@ public:
         prepareTx();
     }
 
+    // A transport may stage the next response after EndSlot. It is only
+    // a candidate until BeginSlot grants a turn and refreshes the ACK.
+    // Do not hold the pointer past that call or transmit from it directly.
+    const Packet* preparedReply() const noexcept { return nextTxPacket_; }
+
     // ---- half duplex ------------------------------------------------------
 
     // After a clock discontinuity the next precomputed owner is stale.
