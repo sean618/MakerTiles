@@ -1,0 +1,161 @@
+(footprint "R_0402_1005Metric"
+	(version 20241229)
+	(generator "pcbnew")
+	(generator_version "9.0")
+	(layer "F.Cu")
+	(descr "Resistor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC_7351 nominal, (Body size source: http://www.tortai-tech.com/upload/download/2011102023233369053.pdf), generated with kicad-footprint-generator")
+	(tags "resistor")
+	(property "Reference" "REF**"
+		(at 0.0508 0.03556 90)
+		(layer "Eco2.User")
+		(uuid "56e1b12f-195c-4865-90b9-3794d2cde016")
+		(effects
+			(font
+				(size 0.3 0.3)
+				(thickness 0.075)
+			)
+		)
+	)
+	(property "Value" "R_0402_1005Metric"
+		(at 0 1.17 0)
+		(layer "Eco1.User")
+		(uuid "35608d7a-c0f3-450d-b208-4abe5aa66719")
+		(effects
+			(font
+				(size 0.3 0.3)
+				(thickness 0.075)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "613fdffa-4e7a-4cce-8b37-b9d26a704f81")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" "Resistor"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "f01ec07e-27ce-4945-b9c3-a180aab1dbf4")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(fp_line
+		(start -0.47 -0.93)
+		(end 0.47 -0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "133162dd-e87b-4b1a-8e3a-e0da37c62a8e")
+	)
+	(fp_line
+		(start -0.47 0.93)
+		(end -0.47 -0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "c7b9bfce-322c-4555-bd1a-1def69a9ec92")
+	)
+	(fp_line
+		(start 0.47 -0.93)
+		(end 0.47 0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "8f72660c-7a85-4b0b-8b6d-052aab0b2503")
+	)
+	(fp_line
+		(start 0.47 0.93)
+		(end -0.47 0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "49523bc0-60c0-4b82-a967-d7a36e2c75a1")
+	)
+	(fp_line
+		(start -0.25 -0.5)
+		(end 0.25 -0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "3b835937-f24c-473d-9f4e-f5ca54ff8b14")
+	)
+	(fp_line
+		(start -0.25 0.5)
+		(end -0.25 -0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "1843892f-12cb-4e6b-a4b7-38c60402ff36")
+	)
+	(fp_line
+		(start 0.25 -0.5)
+		(end 0.25 0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "52466203-c3ee-49d0-a455-4c452816db3c")
+	)
+	(fp_line
+		(start 0.25 0.5)
+		(end -0.25 0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "2751358f-c80a-40f7-be4e-4e39a94e692a")
+	)
+	(pad "1" smd roundrect
+		(at 0 -0.485 270)
+		(size 0.59 0.64)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(roundrect_rratio 0.25)
+		(uuid "6e7d4d11-21c3-4154-9f1a-1f178a0029e9")
+	)
+	(pad "2" smd roundrect
+		(at 0 0.485 270)
+		(size 0.59 0.64)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(roundrect_rratio 0.25)
+		(uuid "2c15f223-51ff-478f-8c14-f701e77c6b24")
+	)
+	(embedded_fonts no)
+	(model "${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.wrl"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 90)
+		)
+	)
+)

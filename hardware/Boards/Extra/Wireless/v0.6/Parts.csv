@@ -1,0 +1,47 @@
+Reference,Value,Land pattern,Candidate LCSC,Disposition
+AE1,SWRA117D,RF_Antenna:Texas_SWRA117D_2.4GHz_Left,,PCB feature
+C1,0.1uF,Tile:C_0402_1005Metric,C1525,Verify before order
+C2,4.7uF,Tile:C_0402_1005Metric,C23733,Verify before order
+C3,1.5pF,Capacitor_SMD:C_0201_0603Metric,,Select part
+C4,1.5pF,Capacitor_SMD:C_0201_0603Metric,,Select part
+C5,10pF,Tile:C_0402_1005Metric,,Select part
+C6,10pF,Capacitor_SMD:C_0201_0603Metric,,Select part
+C8,4.7uF,Tile:C_0402_1005Metric,C23733,Verify before order
+C9,100nF,Tile:C_0402_1005Metric,,Select part
+C10,10uF 6.3V,Tile:C_0402_1005Metric,,Select part
+C11,10uF 10V,Tile:C_0603_1608Metric,,Select part
+C12,4.7uF,Tile:C_0402_1005Metric,C23733,Verify before order
+C13,22uF 10V,Tile:C_0603_1608Metric,C86295,Verify before order
+C14,100nF,Tile:C_0402_1005Metric,,Select part
+C15,100nF,Capacitor_SMD:C_0201_0603Metric,,Select part
+C16,100nF,Tile:C_0402_1005Metric,,Select part
+C17,100nF,Capacitor_SMD:C_0201_0603Metric,,Select part
+C18,1uF,Tile:C_0402_1005Metric,,Select part
+H1,M2.5MountingHole,Tile:MountingHole_2.7mm_M2.5_ISO7380,,PCB feature
+H2,M2.5MountingHole,Tile:MountingHole_2.7mm_M2.5_ISO7380,,PCB feature
+J1,01x06_2.54mm_Male,Tile:01x06_2.54mm_Male,C5242199,Verify before order
+J2,01x06_2.54mm_Female,Tile:01x06_2.54mm_Female,C5142239,Verify before order
+J3,FFC_connector_16p_hinge_lock,Tile:FFC_connector_16p_hinge_lock,C262665,Verify before order
+J4,swd_4pin,Tile:swd_header,,Pogo header - leave open
+J5,FFC_connector_16p_hinge_lock,Tile:FFC_connector_16p_hinge_lock,C262665,Verify before order
+L1,2.7nH,Inductor_SMD:L_0201_0603Metric,,Select part
+L2,2.7nH 500mA,Tile:C_0402_1005Metric,,Select part
+L3,24nH,Inductor_SMD:L_0201_0603Metric,,Select part
+R1,120R,Tile:R_0402_1005Metric,C25079,Verify before order
+R2,120R,Tile:R_0402_1005Metric,C25079,Verify before order
+R3,120R,Tile:R_0402_1005Metric,C25079,Verify before order
+R4,120R,Tile:R_0402_1005Metric,C25079,Verify before order
+R6,10k,Tile:R_0402_1005Metric,,Select part
+R8,10k,Tile:R_0402_1005Metric,,Select part
+R9,10k,Tile:R_0402_1005Metric,,Select part
+R10,10k,Tile:R_0402_1005Metric,,Select part
+TP1,GND,Tile:Probe_D1,,PCB feature
+TP2,ESP_EN,Tile:Probe_D1,,PCB feature
+TP3,BOOT,Tile:Probe_D1,,PCB feature
+TP4,TXD,Tile:Probe_D1,,PCB feature
+TP5,RXD,Tile:Probe_D1,,PCB feature
+U1,ME6211C33M5G-N,Tile:SOT-23-5,C81233,Verify before order
+U2,ME6211C33M5G-N,Tile:SOT-23-5,C81233,Verify before order
+U3,STM32G030F6P6,Tile:TSSOP-20_4.4x6.5mm_P0.65mm,C529330,Verify before order
+U4,ESP8684H4X,Tile:QFN-24-1EP_4x4mm_P0.5mm_EP2.8x2.8mm,C48929155,Verify before order
+Y2,40MHz CL8pF,Tile:Crystal_SMD_2016-4Pin_2.0x1.6mm,,Select part

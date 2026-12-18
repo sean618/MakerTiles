@@ -1,0 +1,163 @@
+(footprint "C_0402_1005Metric"
+	(version 20241229)
+	(generator "pcbnew")
+	(generator_version "9.0")
+	(layer "F.Cu")
+	(descr "Capacitor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC_7351 nominal, (Body size source: http://www.tortai-tech.com/upload/download/2011102023233369053.pdf), generated with kicad-footprint-generator")
+	(tags "capacitor")
+	(property "Reference" "REF**"
+		(at 0.0508 0.0127 90)
+		(layer "Eco2.User")
+		(uuid "dc3e6823-a224-4301-a8c5-d57d9da951e9")
+		(effects
+			(font
+				(size 0.3 0.3)
+				(thickness 0.075)
+			)
+		)
+	)
+	(property "Value" "C_0402_1005Metric"
+		(at 0 1.17 0)
+		(layer "Eco1.User")
+		(uuid "1b1dbf45-6673-4aa9-b133-20dfbcd319b4")
+		(effects
+			(font
+				(size 0.3 0.3)
+				(thickness 0.075)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "a58f4769-0491-47bc-a1ad-3f6f4ac8301c")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" "Unpolarized capacitor"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "1c1ce169-0402-4ef5-a2dd-6d53847c05c9")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(fp_line
+		(start -0.47 -0.93)
+		(end 0.47 -0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "8343302b-d098-4d16-8e7f-9dddb7d54037")
+	)
+	(fp_line
+		(start -0.47 0.93)
+		(end -0.47 -0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "f3d7f837-1bde-4ec5-ac89-d5873193be20")
+	)
+	(fp_line
+		(start 0.47 -0.93)
+		(end 0.47 0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "d32efbfd-41d1-4206-b36a-d3c017d41a15")
+	)
+	(fp_line
+		(start 0.47 0.93)
+		(end -0.47 0.93)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "aaead46e-d822-4100-8b37-215e579abcdc")
+	)
+	(fp_line
+		(start -0.25 -0.5)
+		(end 0.25 -0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "27f71443-461b-448f-9ed3-28779c273055")
+	)
+	(fp_line
+		(start -0.25 0.5)
+		(end -0.25 -0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "b472b689-024d-451a-85f9-23fdf40dab9c")
+	)
+	(fp_line
+		(start 0.25 -0.5)
+		(end 0.25 0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "9dd4b716-691d-4546-9070-b45bd071486b")
+	)
+	(fp_line
+		(start 0.25 0.5)
+		(end -0.25 0.5)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "2379556d-e9a5-42f5-8264-1eb0782ac39a")
+	)
+	(pad "1" smd roundrect
+		(at 0 -0.485 270)
+		(size 0.59 0.64)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(roundrect_rratio 0.25)
+		(uuid "defac2e1-76bb-4f07-9474-fa963742c03c")
+	)
+	(pad "2" smd roundrect
+		(at 0 0.485 270)
+		(size 0.59 0.64)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(roundrect_rratio 0.25)
+		(uuid "9377a185-b64d-4890-9a0b-1ce9c18a07ca")
+	)
+	(embedded_fonts no)
+	(model "${KICAD9_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0402_1005Metric.wrl"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 90)
+		)
+	)
+)
