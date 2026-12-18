@@ -1,0 +1,16 @@
+[Unit]
+Description=MakerTiles Studio
+
+[Service]
+WorkingDirectory=%h/.local/share/makertiles-studio
+Environment=PYTHONPATH=%h/.local/share/makertiles-studio/daemon/src
+ExecStart=/usr/bin/python3 tools/studio.py
+UMask=0077
+StandardOutput=truncate:%t/makertiles-studio.url
+StandardError=journal
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

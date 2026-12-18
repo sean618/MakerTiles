@@ -21,6 +21,56 @@ Preview simulates a selection of Temperature, Battery and Screen fields.
 Python itself runs locally with your account's permissions. Only run trusted
 scripts. CodeMirror’s MIT license is available at `/vendor/LICENSE` in Studio.
 
+### Install on Raspberry Pi OS Desktop
+
+From the repository root on the Pi, run this as the desktop user.
+
+```sh
+./tools/install_studio.sh
+```
+
+The installer requests sudo only for missing system packages, serial group
+membership or enabling the user service at boot. It installs Chromium and
+pyserial if needed. If the CodeMirror files are missing, it installs npm if
+needed and runs the locked install. For offline installation, prepare the
+checkout with `npm --prefix tools/studio ci`, include the ignored
+`tools/studio/node_modules/codemirror` directory when copying it, and have
+Chromium and python3-serial already installed on the Pi.
+
+The server starts immediately and at each boot, even before desktop login.
+The desktop opens Studio in a dedicated Chromium window at login. To have it
+appear without typing a password, the Pi must already be configured to log
+in to the desktop automatically. The installer leaves login settings alone.
+Anyone with access to an unlocked desktop can run scripts as that user.
+
+The launcher waits up to 60 seconds for the authenticated server to respond.
+Its separate Chromium profile uses the basic password store to avoid a keyring
+prompt on automatic login. Use this window only for Studio. To reopen it
+from a terminal on the Pi desktop, run
+
+```sh
+python3 ~/.local/share/makertiles-studio/tools/studio/open_desktop.py
+```
+
+Re-run the installer to update the installed copy. Stop any running script
+first because a changed service or application restarts Studio and changes
+the private URL. Saved scripts stay in `~/MakerTilesScripts`. If the installer
+added your account to `dialout`, reboot before using the serial port.
+
+To check startup, use
+
+```sh
+systemctl --user status makertiles-studio
+journalctl --user -u makertiles-studio -b
+```
+
+To disable desktop auto-open and stop automatic server startup, run
+
+```sh
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/makertiles-studio.desktop"
+systemctl --user disable --now makertiles-studio
+```
+
 ### Use the Pi from your laptop
 
 Connect the USB master to the Pi. Stop any other program using that port.
@@ -31,23 +81,22 @@ open an SSH tunnel, substituting your SSH username and Pi hostname.
 ssh -L 8765:127.0.0.1:8765 pi@raspberrypi.local
 ```
 
-In that SSH session, change into the MakerTiles checkout on the Pi. Install
-npm and pyserial if missing, then install the editor once on the Pi.
-Start Studio as a user with serial port access.
+For the installed service, print the current link in the SSH session.
 
 ```sh
-sudo apt install python3-serial npm
-npm --prefix tools/studio ci
-PYTHONPATH=daemon/src python3 tools/studio.py
+tail -n 1 "$XDG_RUNTIME_DIR/makertiles-studio.url"
 ```
 
-Open the complete private URL printed by Studio in your laptop browser.
-Keep SSH running. The server binds to loopback and generates a fresh access
-token each time. Anyone with the link and access to the port can execute
-Python as that user. Keep the link private and the port off the public network.
-Ctrl+C stops Studio and its worker. Use `--port /dev/ttyACM0` to choose a
-specific serial device or `--http-port` to change the web port and adjust
-the SSH tunnel accordingly.
+Open the complete private URL in your laptop browser. Keep SSH running.
+The server binds to loopback and generates a fresh access token each time
+it starts. Anyone with the link and access to the port can execute Python
+as that user. Keep the link private and the port off the public network.
+
+For manual development without the service, install python3-serial and the
+editor dependencies and run `PYTHONPATH=daemon/src python3 tools/studio.py`
+from the repository root. Use `--port /dev/ttyACM0` to choose a specific
+serial device or `--http-port` to change the web port and adjust the SSH
+tunnel accordingly.
 
 ### Temperature and humidity monitor
 
