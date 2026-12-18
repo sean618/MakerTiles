@@ -38,9 +38,22 @@
       <input type="search" id="filter" placeholder="Search boards and fields" aria-label="Search boards and fields">
     </label>
     <div id="boards"></div>
-    <footer>Click a field to insert it into your script.</footer>
+    <footer>Click a field to insert it. Use the chart icon for history.</footer>
   </aside>
 </main>
+<dialog id="tile" aria-labelledby="tileTitle">
+  <form>
+    <h2 id="tileTitle"></h2>
+    <label for="tileName">Display name</label>
+    <input id="tileName" maxlength="48" autocomplete="off">
+    <p>Clear the name to restore the default. Python code keeps using the original tile name.</p>
+    <label id="assignment">Wireless tile (manual)
+      <select id="wireless"></select>
+    </label>
+    <p id="tileError" role="alert"></p>
+    <div><button type="button" id="cancelTile">Cancel</button><button id="saveTile">Save</button></div>
+  </form>
+</dialog>
 <dialog id="files">
   <form>
     <h2 id="title"></h2>
@@ -52,5 +65,6 @@
 </dialog>
 <script src="/vendor/codemirror.js"></script>
 <script src="/vendor/python.js"></script>
+<script src="/graphs.js"></script>
 <script src="/studio.js"></script>
 </html>

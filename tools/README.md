@@ -49,6 +49,45 @@ Ctrl+C stops Studio and its worker. Use `--port /dev/ttyACM0` to choose a
 specific serial device or `--http-port` to change the web port and adjust
 the SSH tunnel accordingly.
 
+### Temperature and humidity monitor
+
+The Pi installer adds [climate.py](studio/examples/climate.py) to **Load script**
+if that name is free. Choose it and press **Run**. Studio supplies `tiles`.
+Every 30 seconds it prints the node number, temperature and relative humidity
+of each Temperature tile and redraws all online 320 × 240 Screen tiles.
+It cycles through pages of six sensors. A dash means unavailable. An asterisk
+marks cached or offline data, with the oldest sample age in the console.
+A wireless tile that vanishes between reports stays listed for two minutes
+after it was last seen. The monitor leaves sleep settings unchanged.
+
+### Tile names and Wireless assignments
+
+Use the pencil on a board to set its display name. Clear it to restore the
+default. Studio saves these settings by hardware ID in `.studio-tiles.json`
+in the scripts folder, shared by all browsers. Preview uses a separate
+`.preview-tiles.json`. Names leave Python expressions and firmware unchanged.
+
+For a sensor, screen or battery, select a Wireless tile in the same dialog.
+This is a manual label. Discovery reports presence and sleep state but omits
+the radio route. Update the assignment when you move a tile. Search for the
+Wireless name to see its assigned boards, or choose **Unassigned** to clear it.
+
+### Field graphs
+
+Use the chart icon beside any field to expand or collapse its history.
+Hover or drag over a chart to inspect individual timestamps. You can open
+several graphs together. Studio keeps up to 600 snapshots per board in memory
+on the host, independent of the monitor's 30-second print interval. Sleeping
+and disconnected boards stay greyed out with their last values and graphs.
+When the same board returns, its graph resumes after a gap, even if its node
+number changed. Restarting Studio clears the readings and board history.
+
+Boolean values plot as 0 and 1. For arrays choose an element in the selector.
+The inspector reads at most one packet of elements per array per scan.
+Text plots its character count and raw data plots its byte count. Stream
+graphs use the most recent confirmed samples without consuming the script's
+stream. Write-only fields explain why no readings are available.
+
 ### Working with scripts
 
 - Drag the divider above Console or beside Boards to resize the panels.

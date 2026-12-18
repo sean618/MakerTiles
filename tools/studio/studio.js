@@ -112,32 +112,100 @@ new ResizeObserver(() => editor.refresh()).observe($('editor'));
 
 const icons = {
   temperatureSensor: 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 10v8',
+  wireless: 'M2 8Q12 -1 22 8M5 12Q12 5 19 12M8 16Q12 12 16 16M12 20h.01',
   battery: 'M2 6h17v12H2zM22 10v4M6 10v4M10 10v4M14 10v4',
   screen: 'M2 4h20v13H2zM12 17v3M7 20h10',
   board: 'M5 5h14v14H5zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3'
 };
 
-let boards = [], signature;
+function refreshGraphs() {
+  for (const panel of document.querySelectorAll('.graph:not([hidden])')) panel.refresh(timestamp);
+}
+new ResizeObserver(() => {
+  for (const canvas of document.querySelectorAll('.graph:not([hidden]) canvas')) {
+    canvas.onpointerleave();
+  }
+}).observe($('inspector'));
+
+let settings = {};
+function tileType(board) {
+  const name = board.name.replaceAll('_', ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function tileTitle(key) {
+  const board = boards.find(b => b.key === key);
+  const label = settings[key]?.label;
+  if (!board) return (label || key) + ' (absent)';
+  return (label || tileType(board)) + ' #' + board.node;
+}
+
+function assignmentText(board) {
+  const target = settings[board.key]?.wireless;
+  if (target) return 'Assigned to ' + tileTitle(target);
+  if (board.name !== 'wireless') return '';
+  const members = boards.filter(b => settings[b.key]?.wireless === board.key);
+  return members.length ? 'Assigned here · ' + members.map(b => tileTitle(b.key)).join(', ') : '';
+}
+
+function editTile(board) {
+  const current = settings[board.key];
+  $('tile').dataset.key = board.key;
+  $('tileTitle').textContent = tileType(board) + ' #' + board.node;
+  $('tileName').placeholder = tileType(board);
+  $('tileName').value = current?.label || '';
+  $('tileError').textContent = '';
+  const radios = boards.filter(b => b.name === 'wireless' && !b.disconnected).map(b => b.key);
+  if (current?.wireless && !radios.includes(current.wireless)) radios.push(current.wireless);
+  $('assignment').hidden = ['wireless', 'usb'].includes(board.name);
+  $('wireless').replaceChildren(new Option('Unassigned', ''),
+    ...radios.map(key => new Option(tileTitle(key), key)));
+  $('wireless').value = current?.wireless || '';
+  $('tile').showModal();
+  $('tileName').select();
+}
+
+$('cancelTile').onclick = () => $('tile').close();
+$('tile').querySelector('form').onsubmit = async event => {
+  event.preventDefault();
+  $('saveTile').disabled = true;
+  try {
+    await api('tile', {board: $('tile').dataset.key, label: $('tileName').value.trim(),
+                       wireless: $('wireless').value});
+    $('tile').close();
+  } catch (err) {
+    $('tileError').textContent = err.message;
+  } finally {
+    $('saveTile').disabled = false;
+  }
+};
+
+let boards = [], signature, timestamp;
 function renderBoards() {
   const query = $('filter').value.toLowerCase().trim();
   const root = $('boards');
-  const layout = JSON.stringify(boards.map(b => [b.key, b.node, b.online, b.fields.map(f => f.name)]));
+  const layout = JSON.stringify(boards.map(b => [b.key, b.node, b.fields.map(f => [f.name, f.count, f.units, f.metric])]));
   if (signature !== layout) {
     signature = layout;
     root.replaceChildren();
     for (const board of boards) {
       const details = document.createElement('details');
       details.open = true;
+      details.ontoggle = refreshGraphs;
       const summary = document.createElement('summary');
       const path = Object.hasOwn(icons, board.name) ? icons[board.name] : icons.board;
       summary.innerHTML = `<svg viewBox="0 0 24 24"><path d="${path}"/></svg>`;
       const status = document.createElement('small');
-      status.textContent = board.online ? 'Online' : 'Sleeping';
-      status.classList.toggle('online', board.online);
-      const node = document.createElement('span');
-      node.textContent = '#' + board.node;
-      const label = board.name.replaceAll('_', ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
-      summary.append(label.charAt(0).toUpperCase() + label.slice(1), node, status);
+      const info = document.createElement('span');
+      info.className = 'tile-info';
+      const edit = document.createElement('button');
+      edit.className = 'edit-tile';
+      edit.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/></svg>';
+      edit.onclick = event => {
+        event.preventDefault();
+        editTile(board);
+      };
+      summary.append(info, status, edit);
       details.dataset.type = board.name;
       summary.title = board.key;
       details.append(summary);
@@ -153,25 +221,57 @@ function renderBoards() {
           editor.replaceSelection(expression);
           editor.focus();
         };
-        details.append(button);
+        const row = document.createElement('div');
+        row.className = 'reading';
+        row.append(button);
+        details.append(row);
+        addGraph(row, board, field, field.units === 'degC' ? '°C' : field.units);
       }
       root.append(details);
     }
   }
   boards.forEach((board, i) => {
     const details = root.children[i];
-    let visible = board.key.toLowerCase().includes(query);
+    details.classList.toggle('offline', !board.online);
+    const status = details.querySelector('summary small');
+    status.textContent = board.online ? 'Online' : board.disconnected ? 'Disconnected' : 'Sleeping';
+    status.classList.toggle('online', board.online);
+    details.querySelector('.edit-tile').disabled = !!board.disconnected;
+    const label = settings[board.key]?.label;
+    const assignment = assignmentText(board);
+    const type = tileType(board);
+    const info = details.querySelector('.tile-info');
+    const title = tileTitle(board.key);
+    const subtitle = [label && type, assignment].filter(Boolean).join('\n');
+    if (info.dataset.title !== title || info.dataset.subtitle !== subtitle) {
+      info.dataset.title = title;
+      info.dataset.subtitle = subtitle;
+      info.textContent = title;
+      if (subtitle) {
+        const line = document.createElement('span');
+        line.textContent = subtitle;
+        info.append(line);
+      }
+      const edit = details.querySelector('.edit-tile');
+      edit.title = 'Edit ' + title;
+      edit.setAttribute('aria-label', edit.title);
+    }
+    const boardMatches = [board.key, type, title, assignment].some(s => s.toLowerCase().includes(query));
+    let visible = boardMatches;
     board.fields.forEach((field, j) => {
       const row = details.children[j + 1];
-      const match = board.key.toLowerCase().includes(query) || field.name.toLowerCase().includes(query);
+      const match = boardMatches || field.name.toLowerCase().includes(query);
       row.hidden = !match;
       visible ||= match;
       const units = field.units === 'degC' ? '°C' : field.units;
-      row.lastChild.textContent = field.value === null ? '—' : [field.value, units].join(' ').trim();
+      const value = [field.value, units].join(' ').trim();
+      const suffix = field.stale && board.online ? ' (last known)' : '';
+      row.firstChild.lastChild.textContent = field.value === null ? '—' : value + suffix;
     });
     details.hidden = !visible;
   });
   $('count').textContent = boards.length;
+  refreshGraphs();
 }
 $('filter').oninput = renderBoards;
 
@@ -189,16 +289,17 @@ async function refresh() {
       log.textContent = state.output;
       if (follow) log.scrollTop = log.scrollHeight;
     }
+    timestamp = state.timestamp;
+    settings = state.settings || {};
     boards = state.boards || [];
     renderBoards();
     if (!boards.length) $('boards').textContent = state.message || 'No boards detected.';
   } catch (err) {
     $('mode').textContent = 'Disconnected';
     $('run').disabled = $('stop').disabled = true;
-    $('count').textContent = '0';
-    $('boards').textContent = err.message;
-    signature = null;
-    boards = [];
+    boards = boards.map(board => ({...board, online: false, disconnected: true}));
+    renderBoards();
+    if (!boards.length) $('boards').textContent = err.message;
   }
   setTimeout(refresh, 500);
 }

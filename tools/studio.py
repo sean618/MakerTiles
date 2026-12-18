@@ -1,6 +1,7 @@
 """MakerTiles Studio. Use --preview to run without USB hardware."""
 import argparse
 import codecs
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ASSETS = Path(__file__).resolve().with_suffix('')
 CODEMIRROR = ASSETS / 'node_modules' / 'codemirror'
@@ -21,6 +23,7 @@ STATIC = {
     '/': ASSETS / 'index.html',
     '/makertiles.png': ASSETS / 'makertiles.png',
     '/studio.css': ASSETS / 'studio.css',
+    '/graphs.js': ASSETS / 'graphs.js',
     '/studio.js': ASSETS / 'studio.js',
     '/vendor/codemirror.css': CODEMIRROR / 'lib/codemirror.css',
     '/vendor/codemirror.js': CODEMIRROR / 'lib/codemirror.js',
@@ -64,9 +67,106 @@ class ScriptStore:
         return path.read_text(encoding='utf8')
 
 
+class TileSettings:
+    """Studio labels and manual assignments keyed by hardware identity."""
+
+    def __init__(self, store, preview):
+        self.store = store
+        self.filename = '.preview-tiles.json' if preview else '.studio-tiles.json'
+        self.entries = {}
+        if (store.folder / self.filename).exists():
+            try:
+                entries = json.loads(store.load(self.filename))
+                if not isinstance(entries, dict) or not all(
+                    isinstance(item, dict) and isinstance(item.get('label'), str)
+                    and isinstance(item.get('wireless'), str) for item in entries.values()
+                ):
+                    raise ValueError('Invalid tile settings')
+                self.entries = entries
+            except (OSError, ValueError) as exc:
+                print(f'Cannot load {self.filename} — {exc}', file=sys.stderr)
+
+    def update(self, boards, key, label, wireless):
+        connected = {b['key']: b['name'] for b in boards or []}
+        if not isinstance(key, str) or key not in connected:
+            raise ValueError('Tile disconnected. Reconnect it to edit its settings.')
+        if not isinstance(label, str) or len(label) > 48 or (label and not label.isprintable()):
+            raise ValueError('Use up to 48 printable characters.')
+        label = label.strip()
+        previous = self.entries.get(key, {}).get('wireless')
+        if not isinstance(wireless, str) or (wireless and (
+            connected[key] in ('wireless', 'usb') or
+            (wireless != previous and connected.get(wireless) != 'wireless')
+        )):
+            raise ValueError('Choose an available Wireless tile.')
+        updated = self.entries.copy()
+        if label or wireless:
+            updated[key] = dict(label=label, wireless=wireless)
+        else:
+            updated.pop(key, None)
+        content = json.dumps(updated, indent=2)
+        if len(content) > MAX_REQUEST:
+            raise ValueError('Tile settings are full.')
+        self.store.save(self.filename, content, overwrite=True)
+        self.entries = updated
+
+
+class History:
+    """Keep the inspector's last view and bounded history per hardware ID."""
+    def __init__(self, limit=600):
+        self.limit = limit
+        self.known = {}
+        self.frames = {}
+        self.timestamp = None
+
+    def record(self, boards):
+        self.timestamp = round(time.time() * 1000)
+        present = {board['key'] for board in boards}
+        for key, previous in self.known.items():
+            if key not in present and not previous.get('disconnected'):
+                self.known[key] = dict(previous, online=False, disconnected=True)
+
+        for board in boards:
+            key = board['key']
+            previous = self.known.get(key)
+            if not board['online']:
+                self.known[key] = dict(previous or board, online=False, disconnected=False)
+                continue
+
+            frames = self.frames.setdefault(key, deque(maxlen=self.limit))
+            if previous and not previous['online'] and frames:
+                # Break the line even for a brief loss. While offline the graph
+                # stays frozen, so other boards cannot evict these readings.
+                frames.append((frames[-1][0], {}))
+            last = {f['name']: f for f in previous['fields']} if previous else {}
+            readings = {}
+            for field in board['fields']:
+                value = field.pop('sample', None)
+                if value is not None:
+                    readings[field['name']] = value
+                elif field.get('value') is None and field['name'] in last:
+                    # A board can go to sleep halfway through a scan.
+                    field.update(value=last[field['name']].get('value'), stale=True)
+            frames.append((self.timestamp, readings))
+            self.known[key] = board
+
+    def series(self, key, name, index):
+        if not isinstance(key, str) or not isinstance(name, str) or type(index) is not int or index < 0:
+            raise ValueError('Invalid field or index')
+        points = []
+        for timestamp, readings in self.frames.get(key, ()):
+            value = readings.get(name)
+            if isinstance(value, list):
+                value = value[index] if index < len(value) else None
+            points.append((timestamp, value))
+        return points
+
+
 class Studio:
     def __init__(self, folder, preview, port=None):
         self.scripts = ScriptStore(folder)
+        self.settings = TileSettings(self.scripts, preview)
+        self.history = History()
         self.preview = preview
         self.port = port
         self.lock = threading.Lock()
@@ -120,6 +220,7 @@ class Studio:
                 self.message = self.message.removesuffix(' · retrying') + ' · retrying'
             else:
                 self.message = 'Reconnecting…'
+            self.history.record([])
             self.boards = self.process = None
             return connected
 
@@ -128,6 +229,7 @@ class Studio:
             for line in stream:
                 with self.lock:
                     self.boards = json.loads(line)
+                    self.history.record(self.boards)
                     self.message = '' if self.boards else 'No boards connected. Waiting for USB…'
 
     def read_output(self, process):
@@ -145,7 +247,7 @@ class Studio:
                 return
 
     def stop(self):
-        if self.process:
+        if self.process and self.status != 'Stopping' and self.process.poll() is None:
             kill_group(self.process.pid)
             if self.status == 'Running':
                 self.status = 'Stopping'
@@ -195,10 +297,16 @@ class Studio:
         if action == 'load':
             return self.scripts.load(name)
         with self.lock:
+            if action == 'history':
+                return self.history.series(data.get('board'), data.get('field'), data.get('index', 0))
             if action == 'state':
-                return dict(preview=self.preview, boards=self.boards, message=self.message,
-                            output=self.output, status=self.status)
-            if action == 'run':
+                return dict(preview=self.preview, boards=list(self.history.known.values()),
+                            message=self.message,
+                            output=self.output, status=self.status, settings=self.settings.entries,
+                            timestamp=self.history.timestamp)
+            if action == 'tile':
+                self.settings.update(self.boards, data.get('board'), data.get('label'), data.get('wireless'))
+            elif action == 'run':
                 self.run(name, code)
             elif action == 'stop':
                 if self.status == 'Running':

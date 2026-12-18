@@ -2,6 +2,7 @@
 import json
 import linecache
 import logging
+import math
 import os
 import socket
 import sys
@@ -10,28 +11,87 @@ import time
 import traceback
 
 from makertiles.board_manager import BoardManager
+from makertiles import field_protocol as fp
 
 
-def snapshot(manager):
+def numeric(value):
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (float, int)) and math.isfinite(value):
+        return value
+    return None
+
+
+def inspect_field(tile, field, since, poll=True):
+    """Take one confirmed reading. Never drain a stream or plot optimistic writes."""
+    result = dict(name=field.name, value=None, units=field.units, writable=field.settable,
+                  count=1, metric='', sample=None)
+    if not field.gettable and not field.streaming:
+        result.update(value='Write only', count=0)
+        return result
+
+    # Bound history memory and keep each array request within one data packet.
+    count = min(field.span, fp.MAX_PACKET_DATA_SIZE // max(1, field.size))
+    text = field.type in (fp.FIELD_DATA_TYPE_UTF8_CHAR, fp.FIELD_DATA_TYPE_UTF8_STRING)
+    if text:
+        result['metric'] = 'Text length (characters)'
+    elif field.span > 1:
+        result.update(count=count, value=f'Array [{field.span}]')
+    if field.streaming:
+        result['value'] = 'Stream'
+    if not tile.online or not poll:
+        return result
+
+    try:
+        if field.span == 1 and not field.streaming:
+            values = [tile.ui_board.read_fresh(field.name, timeout=.25)]
+        else:
+            if not field.streaming:
+                since = time.monotonic()
+                done = threading.Event()
+                manager = tile.ui_board._board_manager
+                request = manager.send_get_fields_request(
+                    tile.id, field.start_field, count, done)
+                if not done.wait(.25):
+                    if request is not None:
+                        manager.tx.cancel_read(request)
+                    raise TimeoutError
+            values = []
+            for index in range(count):
+                value, when = field.samples.get(index, (None, -1))
+                values.append(value if when >= since else None)
+    except (ConnectionError, TimeoutError):
+        result["unavailable"] = True
+        return result
+
+    if text:
+        if all(isinstance(v, str) for v in values):
+            string = ''.join(values).split('\0', 1)[0]
+            result.update(sample=len(string), value=string or '—')
+    elif field.type == fp.FIELD_DATA_TYPE_RAW:
+        result['metric'] = 'Bytes'
+        if values[0] is not None:
+            result.update(value=f'{len(values[0])} bytes', sample=len(values[0]))
+    elif field.span > 1:
+        result['sample'] = [numeric(v) for v in values]
+    elif values[0] is not None:
+        value = values[0]
+        result.update(sample=numeric(value), value=f'{value:.6g}' if isinstance(value, float) else str(value))
+    return result
+
+
+def snapshot(manager, since=0):
     boards = []
     for tile in manager.tiles.values():
         fields = []
+        poll = True
         for field in tile.fields.values():
-            value = None
-            if field.streaming:
-                value = 'Stream'
-            elif field.span != 1:
-                value = f'Array [{field.span}]'
-            elif not field.gettable:
-                value = 'Write only'
-            elif tile.online:
-                try:
-                    sample = tile.ui_board.read_fresh(field.name, timeout=.25)
-                    value = f'{sample:.6g}' if isinstance(sample, float) else str(sample)
-                except (ConnectionError, TimeoutError):
-                    pass
-            fields.append(dict(name=field.name, value=value, units=field.units,
-                               writable=field.settable))
+            reading = inspect_field(tile, field, since, poll)
+            # A battery can sleep partway through a scan. Do not send all
+            # remaining reads to that node before rechecking the topology.
+            if reading.pop('unavailable', False):
+                poll = False
+            fields.append(reading)
         boards.append(dict(name=tile.name, key=tile.full_name, node=tile.id,
                            online=tile.online, fields=fields))
     return boards
@@ -57,10 +117,13 @@ def inspect_boards(manager, channel, port):
     try:
         if manager.connection is not None:
             start_usb(manager, port, channel)
+        since = time.monotonic()
         while True:
+            started = time.monotonic()
             if manager.update_connected_tiles() is None:
                 raise ConnectionError('USB discovery failed')
-            channel.sendall(json.dumps(snapshot(manager)).encode() + b'\n')
+            channel.sendall(json.dumps(snapshot(manager, since), allow_nan=False).encode() + b'\n')
+            since = started
             time.sleep(1)
     except (ConnectionError, ValueError) as exc:
         print(f'Board connection failed: {exc}', file=sys.stderr, flush=True)

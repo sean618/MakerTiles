@@ -20,6 +20,7 @@ class PreviewBoardManager(BoardManager):
                          ('currentma', 128, 'mA'), ('wake_count', 12, '')]),
             ('screen', [('resolution_scaling', 1, ''), ('pixel_window_width', 320, 'px'),
                         ('pixel_window_height', 240, 'px')]),
+            ('wireless', [('assert_count', 0, '')]),
         ], 1):
             tile = Board(node, self.logger)
             tile.name, tile.full_name = name, f'{name}_demo{node}'

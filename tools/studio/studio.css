@@ -156,7 +156,7 @@ h2 { font-size: 18px; gap: 10px; margin: 19px; letter-spacing: -.4px }
 .search svg { position: absolute; left: 12px; color: var(--muted) }
 #filter { width: 100%; padding-left: 38px; font-size: 13px; background: #f7fafb }
 #filter:focus { background: white }
-#boards { overflow: auto; flex: 1; padding: 0 16px; color: var(--muted) }
+#boards { container-type: inline-size; overflow: auto; flex: 1; padding: 0 16px; color: var(--muted) }
 details { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; overflow: hidden }
 summary {
   cursor: pointer;
@@ -179,16 +179,43 @@ summary::after {
   margin: 0 4px;
 }
 details[open] summary::after { transform: rotate(45deg) }
-summary svg { width: 32px; height: 32px; padding: 6px; border-radius: 9px; color: var(--accent); background: var(--tint) }
-[data-type="temperatureSensor"] svg { color: #bf5413; background: #fff0e1 }
-[data-type="screen"] svg { color: #6654c0; background: #f0edff }
-summary span { font: 12px var(--mono); color: var(--muted) }
+summary > svg { width: 32px; height: 32px; padding: 6px; border-radius: 9px; color: var(--accent); background: var(--tint) }
+[data-type="temperatureSensor"] summary > svg { color: #bf5413; background: #fff0e1 }
+[data-type="screen"] summary > svg { color: #6654c0; background: #f0edff }
+details.offline { background: #f5f7f9 }
+.offline summary, .offline .field span { color: var(--muted) }
+.offline summary > svg { color: var(--muted); background: #e5ebef }
+summary > svg, summary::after, summary small { flex-shrink: 0 }
+.tile-info { min-width: 0; font-size: 13px }
+.tile-info span { display: block; white-space: pre-line; margin-top: 3px; font-size: 12px; font-weight: 450; color: var(--muted) }
+.edit-tile { padding: 6px; flex-shrink: 0; color: var(--accent); border-color: transparent }
+#tile label { display: block; font-weight: 600 }
+#tile input, #tile select { margin-top: 6px; font: 14px system-ui }
+#tile p { font-size: 13px; color: var(--muted) }
+#tile #tileError { color: #b32430 }
+#saveTile { background: var(--accent); color: white }
+@container (max-width: 320px) {
+  summary { padding: 8px; gap: 5px }
+  summary > svg { display: none }
+}
 summary small { margin-left: auto; font-size: 11px; font-weight: 550 }
 .online { gap: 6px; color: #087752 }
 .online::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #12a676 }
+.reading {
+  border-top: 1px solid #eaf0f3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+}
+.graph-toggle { border: 0; padding: 8px; color: var(--muted); justify-content: center }
+.graph-toggle[aria-expanded="true"], .graph-toggle:enabled:hover {
+  background: var(--tint); color: var(--accent);
+}
+.graph { grid-column: 1 / -1; padding: 9px 12px; background: #f6fafb; font-size: 12px }
+.graph canvas { width: 100%; height: 128px; display: block; cursor: crosshair; touch-action: pan-y }
+.graph small { color: var(--accent); font-variant-numeric: tabular-nums }
+.graph select { font-size: 12px; padding: 2px 4px; margin-right: 8px }
 .field {
   border: none;
-  border-top: 1px solid #eaf0f3;
   border-radius: 0;
   justify-content: space-between;
   text-align: left;
